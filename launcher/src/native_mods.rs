@@ -1165,7 +1165,7 @@ fn hooks_in(source: &str) -> Option<u32> {
 pub(crate) fn hooks_at(revision: &str) -> Option<u32> {
     let url = format!(
         "https://raw.githubusercontent.com/{}/{revision}/{HOOKS_FILE}",
-        backend::REPO
+        "horizon-rust/horizon"
     );
     let text = backend::get(&url).ok()?.into_string().ok()?;
     hooks_in(&text)
@@ -1189,7 +1189,7 @@ fn catalog_in(text: &str) -> Option<HookCatalog> {
 fn catalog_at(revision: &str) -> Option<HookCatalog> {
     let url = format!(
         "https://raw.githubusercontent.com/{}/{revision}/{CATALOG}",
-        backend::REPO
+        "horizon-rust/horizon"
     );
     let text = backend::get(&url).ok()?.into_string().ok()?;
     catalog_in(&text)
@@ -1310,8 +1310,7 @@ pub fn revision_of(version: &str) -> Result<String, String> {
         None => version,
     };
     let url = format!(
-        "https://api.github.com/repos/{}/commits/{reference}",
-        backend::REPO
+        "https://api.github.com/repos/horizon-rust/horizon/commits/{reference}"
     );
     let commit = crate::github::json(&url)?;
     commit["sha"]
@@ -2314,7 +2313,7 @@ fn pipeline(
         },
         None => revision_of(base),
     };
-    let date = |r: &str| committed(backend::REPO, r);
+    let date = |r: &str| committed("horizon-rust/horizon", r);
     let (pinned, mut pinned_by) = pinned_revision(&pins, on_base, base_revision, date)?;
     // Known without asking GitHub again unless a pin chose the commit.
     let base_horizon = match pinned_by.is_empty() {
