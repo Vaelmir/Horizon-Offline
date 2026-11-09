@@ -477,6 +477,7 @@ pub struct Title {
     /// The confirm screen's Back: the Data Packs screen reopens.
     reopen_data_packs: bool,
 }
+#[derive(Default)]
 pub(crate) struct Button {
     x: f32,
     y: f32,

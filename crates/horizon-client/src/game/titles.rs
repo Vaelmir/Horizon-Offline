@@ -44,6 +44,11 @@ impl Game<'_> {
         let draws = self.titles.title(w, h, partial, font, background);
         hud_layout::paint(batch, &self.gui.atlas, &draws);
     }
+    /// Backward-compatibility shim for mods (AppleSkin) pinned to the old
+    /// `draw_titles` target name. Forwards to `draw_title`.
+    pub(super) fn draw_titles(&self, batch: &mut HudBatch) {
+        self.draw_title(batch);
+    }
     /// `Hud.extractSavingIndicator`, under the screens: the option, then the
     /// fading "Saving world" text.
     pub(super) fn draw_saving_indicator(&self, batch: &mut HudBatch) {

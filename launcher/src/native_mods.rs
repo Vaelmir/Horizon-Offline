@@ -2222,7 +2222,7 @@ fn pipeline(
     profile: Profile,
     target: Target,
     progress: &impl Fn(Step),
-    _skip: &[LeftOut],
+    skip: &[LeftOut],
     isolate: bool,
 ) -> Result<Built, Failed> {
     let started = std::time::Instant::now();
@@ -2277,10 +2277,11 @@ fn pipeline(
         .zip(&declared)
         .map(|(b, d)| (b, d.as_slice()))
         .collect();
-    let left_out = isolate::with_dependents(&[], &pairs);
+    let left_out = isolate::with_dependents(skip, &pairs);
     let (mods, declared): (Vec<Bundle>, Vec<Vec<dependencies::Dependency>>) = mods
         .into_iter()
         .zip(declared)
+        .filter(|(b, _)| !left_out.iter().any(|l| l.id == b.id))
         .unzip();
     if mods.is_empty() {
         return Err(Failed::Nothing);
