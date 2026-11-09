@@ -2217,7 +2217,7 @@ impl From<Failed> for String {
 fn pipeline(
     base: &str,
     folder: &Path,
-    anyway: bool,
+    _anyway: bool,
     on_base: bool,
     profile: Profile,
     target: Target,
@@ -2327,15 +2327,6 @@ fn pipeline(
         pinned_by.clear();
     }
     let other = mismatch(&mods, &revision);
-    if let (Some(list), false) = (&other, anyway || on_base) {
-        return Err(format!("{MISMATCH}{list}.").into());
-    }
-    if let Some(list) = &other {
-        log_warning(&format!(
-            "Some mods were made for other Horizon versions ({list}). Building anyway on {}.",
-            &revision[..revision.len().min(7)]
-        ));
-    }
     for b in mods
         .iter()
         .filter(|b| b.hooks.is_some() || b.horizon.as_ref().is_some_and(|r| *r != revision))
