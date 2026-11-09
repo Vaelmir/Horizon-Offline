@@ -9,10 +9,14 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
-pub const REPO: &str = "horizon-rust/horizon";
+pub const REPO: &str = "unstblmndz/Horizon-offline";
 pub const README_URL: &str = "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
+/// Codeberg's API base for release checks (Gitea API, same path shape as GitHub's).
+pub const CODEBERG_API: &str = "https://codeberg.org/api/v1";
+/// Codeberg's web URL for browser/source links.
+pub const CODEBERG_URL: &str = "https://codeberg.org/unstblmndz/Horizon-offline";
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
 /// tag it builds (no version-bump commits); other builds say Cargo.toml's.
 pub const VERSION: &str = version_or(option_env!("HORIZON_LAUNCHER_VERSION"));
@@ -522,13 +526,16 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
         .ok()
         .filter(|t| !t.is_empty())
     {
-        if url.starts_with("https://api.github.com/") {
+        if url.starts_with("https://api.github.com/")
+            || url.starts_with("https://codeberg.org/api/v1")
+        {
             request = request.set("Authorization", &format!("Bearer {token}"));
         }
     }
     request.call().map_err(|e| match e {
         ureq::Error::Status(code, r)
-            if url.starts_with("https://api.github.com/")
+            if (url.starts_with("https://api.github.com/")
+                || url.starts_with("https://codeberg.org/api/v1"))
                 && crate::github::rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
         {
             "GitHub's rate limit was reached. Try again in a few minutes.".into()
@@ -670,7 +677,7 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
 /// ETag, and read through Kira's mirror past GitHub's rate limit: [`crate::github`]).
 fn release_list() -> Result<serde_json::Value, String> {
     crate::github::json(&format!(
-        "https://api.github.com/repos/{REPO}/releases?per_page=100"
+        "{CODEBERG_API}/repos/{REPO}/releases?per_page=100"
     ))
 }
 
@@ -791,7 +798,7 @@ fn launcher_releases_in_with(
     if found.iter().any(|r| r.asset.is_some()) {
         return found;
     }
-    let api = format!("https://api.github.com/repos/{REPO}");
+    let api = format!("{CODEBERG_API}/repos/{REPO}");
     let mut tags = Vec::new();
     for prefix in [LAUNCHER_TAG_PREFIX, OLD_LAUNCHER_TAG_PREFIX] {
         // Every `launcher@` tag is newer than every `launcher-v` one: those only when there is none.

@@ -2044,8 +2044,7 @@ fn source(revision: &str) -> Result<PathBuf, String> {
         return Ok(dir);
     }
     let archive = format!(
-        "https://codeload.github.com/{}/tar.gz/{revision}",
-        backend::REPO
+        "https://github.com/horizon-rust/horizon/archive/{revision}.tar.gz"
     );
     let partial = root().join("source").join(format!(".{revision}.partial"));
     let top = unpack_archive(&archive, &partial, u64::MAX)?;
