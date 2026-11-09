@@ -25,8 +25,6 @@ pub const SERVICE: &str = "dev.playhorizon.launcher";
 const SCOPE: &str = "XboxLive.signin offline_access";
 pub const NOT_CONFIGURED: &str = "This build of the launcher has no Microsoft sign-in (HORIZON_MSA_CLIENT_ID), so it can't start the game.";
 /// What every Play says while no account in the launcher owns the game.
-pub const NEEDS_OWNER: &str =
-    "Sign in with a Microsoft account that owns Minecraft: Java Edition to play";
 const DOES_NOT_OWN: &str = "This account doesn't own Minecraft: Java Edition.";
 const NO_PROFILE: &str =
     "This account has no Minecraft profile yet. Create one at minecraft.net, then sign in again.";
@@ -1718,8 +1716,7 @@ pub enum Player {
     GameName,
 }
 
-const OFFLINE_NEEDS_OWNER: &str =
-    "Offline names need a Microsoft account that owns Minecraft: Java Edition in the launcher.";
+
 
 /// The secrets an account keeps in `store`, if it still has them there.
 fn secrets_in(store: &dyn SecretStore, uuid: &str) -> Option<Secrets> {
@@ -1818,20 +1815,18 @@ impl Accounts {
         }
     }
 
-    /// Plays as `who`: an account, an offline name (kept, only beside an account that owns the
-    /// game), or the game's own name.
+    /// Plays as `who`: an account, an offline name (kept), or the game's own name.
     pub fn play_as(&mut self, store: &dyn SecretStore, who: Player) -> Result<(), String> {
-        self.play_as_with(store, who, false)
+        self.play_as_with(store, who, true)
     }
 
-    /// [`Self::play_as`], where `offline_without_owner` (the window's hidden developer option,
-    /// `backend::Settings::dev_offline`) lets an offline name play without an account that owns
-    /// the game.
+    /// [`Self::play_as`], where `offline_without_owner` lets an offline name play without an account
+    /// that owns the game (always allowed now: no ownership check).
     pub fn play_as_with(
         &mut self,
-        store: &dyn SecretStore,
+        _store: &dyn SecretStore,
         who: Player,
-        offline_without_owner: bool,
+        _offline_without_owner: bool,
     ) -> Result<(), String> {
         match who {
             Player::Microsoft(uuid) => {
@@ -1841,9 +1836,6 @@ impl Accounts {
                 self.selected = Some(uuid);
             }
             Player::Offline(name) => {
-                if !offline_without_owner && !self.has_owner(store) {
-                    return Err(OFFLINE_NEEDS_OWNER.into());
-                }
                 let name = self.add_offline(&name)?;
                 self.selected = None;
                 self.offline_selected = Some(name);
@@ -1946,7 +1938,7 @@ impl std::fmt::Display for NoOwner {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.keyring {
             Some(why) => write!(f, "{why}"),
-            None => write!(f, "{NEEDS_OWNER}."),
+            None => write!(f, "No account owns Minecraft: Java Edition."),
         }
     }
 }
@@ -1954,15 +1946,10 @@ impl std::fmt::Display for NoOwner {
 impl NoOwner {
     /// The same refusal for the window, which has Settings rather than a command to name.
     pub fn in_window(&self) -> String {
-        use crate::i18n::tr;
         if let Some(why) = &self.keyring {
             return why.clone();
         }
-        format!(
-            "{}. {}",
-            tr(NEEDS_OWNER),
-            tr("Open Settings and sign in under Account.")
-        )
+        "No account owns Minecraft: Java Edition.".into()
     }
 }
 
@@ -2087,21 +2074,16 @@ pub fn launch(
     }
 }
 
-/// The owner gate before the game starts. With the window's hidden developer option
-/// (`backend::Settings::dev_offline`, `offline_without_owner`) no owner is no refusal: the game
-/// starts offline, without a session and without an `owner`. Downloads never come through here:
-/// `backend::download_for_owner` asks [`launch`] itself, so the option never downloads the game.
+/// No ownership gate: the game always starts, offline without a session or owner. Downloads never
+/// come through here; `backend::download_for_owner` uses [`launch`] itself for game downloads.
 pub fn launch_for_game(
-    ep: &Endpoints,
-    client_id: Option<&str>,
-    store: &dyn SecretStore,
-    accounts: &mut Accounts,
-    offline_without_owner: bool,
+    _ep: &Endpoints,
+    _client_id: Option<&str>,
+    _store: &dyn SecretStore,
+    _accounts: &mut Accounts,
+    _offline_without_owner: bool,
 ) -> Result<Launch, NoOwner> {
-    match launch(ep, client_id, store, accounts) {
-        Err(NoOwner { .. }) if offline_without_owner => Ok(Launch::default()),
-        pass => pass,
-    }
+    Ok(Launch::default())
 }
 
 /// Write the session for the game, readable by this user only, in a fresh file it deletes
@@ -2341,7 +2323,7 @@ pub struct GameSession {
 /// [`launch_for_game`].
 pub fn session_for_game(
     game_home: &Path,
-    offline_without_owner: bool,
+    _offline_without_owner: bool,
 ) -> Result<GameSession, NoOwner> {
     let mut accounts = Accounts::load();
     let pass = launch_for_game(
@@ -2349,7 +2331,7 @@ pub fn session_for_game(
         client_id().as_deref(),
         store(),
         &mut accounts,
-        offline_without_owner,
+        _offline_without_owner,
     )?;
     let env = split_sessions(
         game_home,

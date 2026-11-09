@@ -203,7 +203,7 @@ impl Launcher {
         let page = div().flex().flex_col().gap(px(28.));
         let title = ui::page_head(tr("Shop"), "").mb(px(0.));
         if self.wardrobe.is_none() && self.wardrobe_account().is_none() {
-            return page.child(title).child(self.wardrobe_sign_in(cx));
+            return page.child(title);
         }
         if std::mem::take(&mut self.wardrobe_reload) || self.wardrobe.is_none() {
             self.open_wardrobe(cx);
