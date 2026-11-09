@@ -46,6 +46,7 @@ impl Game<'_> {
     }
     /// Backward-compatibility shim for mods (AppleSkin) pinned to the old
     /// `draw_titles` target name. Forwards to `draw_title`.
+    #[allow(dead_code)]
     pub(super) fn draw_titles(&self, batch: &mut HudBatch) {
         self.draw_title(batch);
     }

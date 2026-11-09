@@ -382,10 +382,13 @@ pub(super) fn ambient_occlusion(
         own.shade
     };
     let ao = [
-        (shade3 + shade0 + shade03 + shade_center) * 0.25,
-        (shade2 + shade0 + shade02 + shade_center) * 0.25,
-        (shade2 + shade1 + shade12 + shade_center) * 0.25,
-        (shade3 + shade1 + shade13 + shade_center) * 0.25,
+        // Smooth AO: orthogonal neighbours weigh more than diagonals, so a
+        // solid block beside a face casts a softer shadow than a diagonal
+        // block alone; the centre's own shade anchors the blend.
+        (shade0 * 2.0 + shade3 + shade03 + shade_center) * 0.2,
+        (shade0 * 2.0 + shade2 + shade02 + shade_center) * 0.2,
+        (shade1 * 2.0 + shade2 + shade12 + shade_center) * 0.2,
+        (shade1 * 2.0 + shade3 + shade13 + shade_center) * 0.2,
     ];
     let blended = [
         smooth_blend(light3, light0, light03, light_center),
