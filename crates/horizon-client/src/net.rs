@@ -825,7 +825,7 @@ fn run(
     let e = |e: horizon_protocol::Error| Reason::plain(connection_lost(e, lang));
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
-            protocol: PROTOCOL_VERSION,
+            protocol: horizon_protocol::effective_protocol_version(),
             host: host.clone(),
             port,
             intent: if transferred {
@@ -1417,7 +1417,7 @@ pub fn ping(address: &str, timeout: Duration) -> Result<(serde_json::Value, u128
     let e = |e: horizon_protocol::Error| e.to_string();
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
-            protocol: PROTOCOL_VERSION,
+            protocol: horizon_protocol::effective_protocol_version(),
             host: host.clone(),
             port,
             intent: handshake::STATUS,

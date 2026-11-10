@@ -1,0 +1,16 @@
+[package]
+name = "fps_overlay"
+version = "2.0.0"
+edition = "2024"
+
+[dependencies]
+horizon-client = { path = "../horizon-client" }
+horizon-client-lib = { path = "../horizon-client-lib" }
+horizon-client-render = { path = "../horizon-client-render" }
+horizon-client-core = { path = "../horizon-client-core" }
+horizon-protocol = { path = "../horizon-protocol" }
+horizon-core = { path = "../horizon-core" }
+horizon-theme = { path = "../horizon-theme" }
+
+[lib]
+path = "src/lib.rs"

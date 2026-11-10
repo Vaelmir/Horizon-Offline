@@ -1,0 +1,12 @@
+[package]
+name = "voicechat-engine"
+version = "1.0.0"
+edition = "2024"
+
+[dependencies]
+cpal = "0.16"
+libloading = "0.8"
+ring = "0.17"
+
+[lib]
+path = "src/lib.rs"

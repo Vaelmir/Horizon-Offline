@@ -333,6 +333,7 @@ mod native_ticks;
 mod native_travel;
 mod native_view_distance;
 mod native_visuals;
+mod native_mods;
 mod native_world_border;
 mod native_world_columns;
 pub mod native_world_draw;

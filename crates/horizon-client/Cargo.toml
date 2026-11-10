@@ -44,6 +44,9 @@ horizon-narrator = { path = "../horizon-narrator" }
 # Horizon mods: sandboxed WebAssembly components, off unless installed and turned on (docs/mods.md).
 # Their runtime is the `mods` feature.
 horizon-mods = { path = "../horizon-mods", default-features = false, features = ["index"] }
+# Native mods compiled directly into the client (AppleSkin, 3D Skins, Dynamic FPS, SmartTools,
+# Voice Chat, Minimap, Zoom, FPS Counter, Armor Status). Source is inlined into
+# src/native_mods/; crates/mods/ contains standalone workspace crates for reference.
 wgpu = { version = "30.0.1", default-features = false, features = ["std", "parking_lot", "vulkan", "metal", "wgsl", "naga-ir"] }
 winit = "0.30.13"
 pollster = "0.4"

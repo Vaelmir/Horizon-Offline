@@ -29,6 +29,24 @@ pub mod text;
 
 /// SharedConstants.getProtocolVersion().
 pub const PROTOCOL_VERSION: i32 = horizon_core::version::PROTOCOL_VERSION;
+/// Override for connecting to servers with a different protocol version
+/// (e.g. older versions via ViaVersion/Velocity proxies). `None` means use
+/// [`PROTOCOL_VERSION`].
+pub static PROTOCOL_VERSION_OVERRIDE: std::sync::OnceLock<Option<i32>> =
+    std::sync::OnceLock::new();
+
+/// Set the protocol version override for handshakes. Returns the previous
+/// value. Call before connecting.
+pub fn set_protocol_version_override(version: Option<i32>) -> Option<i32> {
+    PROTOCOL_VERSION_OVERRIDE.set(version).ok().and_then(|_| None).unwrap_or(None)
+}
+
+/// The effective protocol version: the override if set, else the compiled
+/// `PROTOCOL_VERSION`.
+pub fn effective_protocol_version() -> i32 {
+    PROTOCOL_VERSION_OVERRIDE.get().copied().flatten().unwrap_or(PROTOCOL_VERSION)
+}
+
 /// The game version servers report in their status.
 pub const GAME_VERSION: &str = horizon_core::VANILLA_VERSION;
 
