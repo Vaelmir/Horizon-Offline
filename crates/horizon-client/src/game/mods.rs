@@ -926,10 +926,20 @@ mod tests {
         assert_eq!(verdict(&ruby, &manifest, true), switches_on_restart);
         assert_eq!(verdict(&ruby, &manifest, false), Some(Ok(())));
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
-        std::fs::File::open(&ruby)
-            .unwrap()
-            .set_modified(later)
-            .unwrap();
+        // A folder can be opened on Windows only with FILE_FLAG_BACKUP_SEMANTICS (0x0200_0000),
+        // and its time can only be set with FILE_WRITE_ATTRIBUTES (0x0100).
+        #[cfg(windows)]
+        let folder = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .access_mode(0x0100)
+                .custom_flags(0x0200_0000)
+                .open(&ruby)
+                .unwrap()
+        };
+        #[cfg(not(windows))]
+        let folder = std::fs::File::open(&ruby).unwrap();
+        folder.set_modified(later).unwrap();
         assert_eq!(verdict(&ruby, &manifest, false), switches_on_restart);
         std::fs::remove_dir_all(&dir).unwrap();
     }
