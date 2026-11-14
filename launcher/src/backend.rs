@@ -21,9 +21,9 @@ pub const README_URL: &str = "https://github.com/horizon-rust/horizon/blob/main/
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
 /// Codeberg's API base for release checks (Gitea API, same path shape as GitHub's).
-pub const CODEBERG_API: &str = "https://codeberg.org/api/v1";
+pub const CODEBERG_API: &str = horizon_addresses::CODEBERG_API;
 /// Codeberg's web URL for browser/source links.
-pub const CODEBERG_URL: &str = "https://codeberg.org/unstblmndz/Horizon-offline";
+pub const CODEBERG_URL: &str = horizon_addresses::CODEBERG_FORK;
 /// This launcher's version: the release workflow sets `HORIZON_LAUNCHER_VERSION` from the
 /// tag it builds (no version-bump commits); other builds say Cargo.toml's.
 pub const VERSION: &str = version_or(option_env!("HORIZON_LAUNCHER_VERSION"));
@@ -534,7 +534,7 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
         .filter(|t| !t.is_empty())
     {
         if url.starts_with("https://api.github.com/")
-            || url.starts_with("https://codeberg.org/api/v1")
+            || url.starts_with(CODEBERG_API)
         {
             request = request.set("Authorization", &format!("Bearer {token}"));
         }
@@ -542,7 +542,7 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
     request.call().map_err(|e| match e {
         ureq::Error::Status(code, r)
             if (url.starts_with("https://api.github.com/")
-                || url.starts_with("https://codeberg.org/api/v1"))
+                || url.starts_with(CODEBERG_API))
                 && crate::github::rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
         {
             "GitHub's rate limit was reached. Try again in a few minutes.".into()

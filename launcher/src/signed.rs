@@ -13,7 +13,7 @@ pub fn asset_url_in(repo: &str, tag: &str, name: &str) -> String {
     let host = if repo == OFFICIAL_REPO {
         "https://github.com"
     } else {
-        "https://codeberg.org"
+        horizon_addresses::CODEBERG
     };
     format!("{host}/{repo}/releases/download/{tag}/{name}")
 }
@@ -112,8 +112,10 @@ mod tests {
         let signature = key.sign("v2099.01.01", sums.as_bytes());
         // GitHub as it answers for a signed release (any tag: the files are what a replay would serve).
         let signed = |url: &str| -> Result<Option<Vec<u8>>, String> {
-            assert!(url
-                .starts_with("https://codeberg.org/unstblmndz/Horizon-offline/releases/download/"));
+            assert!(url.starts_with(&format!(
+                "{}/releases/download/",
+                horizon_addresses::CODEBERG_FORK
+            )));
             Ok(Some(
                 if url.ends_with(".sig") {
                     signature.clone()
@@ -231,7 +233,10 @@ mod tests {
         );
         assert_eq!(
             asset_url("launcher@0.2.1-offline", "horizon-launcher-windows-x64.zip"),
-            "https://codeberg.org/unstblmndz/Horizon-offline/releases/download/launcher@0.2.1-offline/horizon-launcher-windows-x64.zip"
+            format!(
+                "{}/releases/download/launcher@0.2.1-offline/horizon-launcher-windows-x64.zip",
+                horizon_addresses::CODEBERG_FORK
+            )
         );
     }
 }

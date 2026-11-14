@@ -34,3 +34,10 @@ pub const STUN_SERVERS: &[&str] = &["stun.cloudflare.com:3478", "stun.l.google.c
 /// Play with Friends' troubleshooting page, shown to hosts nobody can reach.
 pub const FRIENDS_HELP: &str =
     "https://github.com/horizon-rust/horizon/blob/main/docs/play-with-friends.md#troubleshooting";
+
+/// Codeberg, where this fork's releases live (the official game releases are on GitHub).
+pub const CODEBERG: &str = "https://codeberg.org";
+/// Codeberg's API base for release checks (Gitea API, the same path shape as GitHub's).
+pub const CODEBERG_API: &str = "https://codeberg.org/api/v1";
+/// This fork's Codeberg page.
+pub const CODEBERG_FORK: &str = "https://codeberg.org/unstblmndz/Horizon-offline";
