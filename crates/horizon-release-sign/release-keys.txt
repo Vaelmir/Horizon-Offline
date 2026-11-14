@@ -2,4 +2,9 @@
 # key per line. The launcher and horizon-server build these in and refuse a download no key here signed.
 # The private keys exist only as the RELEASE_SIGNING_KEY secret(s) of the repository's `release` environment.
 # Changing this file needs Ludovic's review (.github/CODEOWNERS).
+# Horizon Offline's own launcher builds are signed with this key.
+fF8+wQ4GR0oqixQ3MNrdQVS9kmrArVECv37T6qdkUC0=
+# The official upstream key, still used to sign Horizon's Nightlies and releases. It has to stay
+# trusted for official updates to install. It was exposed in plaintext (see
+# docs/security-key-compromise.md), so a Nightly verified with it is only as trustworthy as that key.
 MU4oiIQcCxkZvbwSjjXs7SySCuM6ywRQ3nGaJYZG0gw=

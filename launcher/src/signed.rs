@@ -4,18 +4,30 @@
 //! with the SHA-256 pinned for it in legacy-releases.txt (a rollback). Anything else is refused
 //! with a message saying why.
 
-use crate::backend::REPO;
+use crate::backend::{OFFICIAL_REPO, REPO};
 use horizon_release_sign::{PublicKey, SIGNATURE, SIGNATURE_V2, SUMS};
 
-/// Where a release's attached file downloads from (Codeberg's fixed address for it).
-pub fn asset_url(tag: &str, name: &str) -> String {
-    format!("https://codeberg.org/{REPO}/releases/download/{tag}/{name}")
+/// Where a release's attached file downloads from: GitHub for the official repository,
+/// Codeberg for this fork's launcher builds.
+pub fn asset_url_in(repo: &str, tag: &str, name: &str) -> String {
+    let host = if repo == OFFICIAL_REPO {
+        "https://github.com"
+    } else {
+        "https://codeberg.org"
+    };
+    format!("{host}/{repo}/releases/download/{tag}/{name}")
 }
 
-/// The signed SHA-256 of `asset` in release `tag`, fetching its SHA256SUMS and SHA256SUMS.sig
-/// with `fetch` (None: the release has no such file), or why the download must be refused. A
-/// release from before signing gets its pinned SHA-256, whatever files it carries now.
-pub fn digest(
+/// Where a release's attached file downloads from in this fork (launcher builds).
+pub fn asset_url(tag: &str, name: &str) -> String {
+    asset_url_in(REPO, tag, name)
+}
+
+/// The signed SHA-256 of `asset` in `repo`'s release `tag`, fetching its SHA256SUMS and
+/// SHA256SUMS.sig with `fetch` (None: the release has no such file), or why the download must be
+/// refused. A release from before signing gets its pinned SHA-256, whatever files it carries now.
+pub fn digest_in(
+    repo: &str,
     tag: &str,
     asset: &str,
     keys: &[PublicKey],
@@ -24,10 +36,20 @@ pub fn digest(
     if let Some(hex) = horizon_release_sign::legacy_digest(tag, asset) {
         return Ok(hex.to_owned());
     }
-    let sums = fetch(&asset_url(tag, SUMS))?;
-    let signature = fetch(&asset_url(tag, SIGNATURE))?
+    let sums = fetch(&asset_url_in(repo, tag, SUMS))?;
+    let signature = fetch(&asset_url_in(repo, tag, SIGNATURE))?
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     horizon_release_sign::signed_digest(tag, asset, sums.as_deref(), signature.as_deref(), keys)
+}
+
+/// [`digest_in`] for this fork's launcher releases.
+pub fn digest(
+    tag: &str,
+    asset: &str,
+    keys: &[PublicKey],
+    fetch: impl Fn(&str) -> Result<Option<Vec<u8>>, String>,
+) -> Result<String, String> {
+    digest_in(REPO, tag, asset, keys, fetch)
 }
 
 /// The signed SHA-256 of `asset` in the Nightly published under `tag` (`nightly`, or a dated
@@ -36,14 +58,15 @@ pub fn digest(
 /// checksums for exactly that version, so an older Nightly can't be served as a newer one. The
 /// channel's SHA256SUMS.sig is for launchers from before and is not read.
 pub fn nightly_digest(
+    repo: &str,
     tag: &str,
     version: &str,
     asset: &str,
     keys: &[PublicKey],
     fetch: impl Fn(&str) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<String, String> {
-    let sums = fetch(&asset_url(tag, SUMS))?;
-    let signature = fetch(&asset_url(tag, SIGNATURE_V2))?
+    let sums = fetch(&asset_url_in(repo, tag, SUMS))?;
+    let signature = fetch(&asset_url_in(repo, tag, SIGNATURE_V2))?
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
     horizon_release_sign::nightly_digest(
         version,
@@ -149,11 +172,12 @@ mod tests {
         };
         let nightly = serving(horizon_release_sign::NIGHTLY, VERSION);
         assert_eq!(
-            nightly_digest("nightly", VERSION, "horizon.zip", &keys, &nightly),
+            nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, &nightly),
             Ok(sha256_hex(b"game"))
         );
         // Another version than the one signed (an older Nightly served as tonight's, or the reverse).
         assert!(nightly_digest(
+            OFFICIAL_REPO,
             "nightly",
             "nightly-2026-10-29-1111111",
             "horizon.zip",
@@ -175,10 +199,22 @@ mod tests {
                 nightly(url)
             }
         };
-        let refused = nightly_digest("nightly", VERSION, "horizon.zip", &keys, old).unwrap_err();
+        let refused = nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, old).unwrap_err();
         assert!(refused.contains("SHA256SUMS.v2.sig"), "{refused}");
         let release = serving("v0.2.81", "v0.2.81");
         assert!(digest("v0.2.81", "horizon.zip", &keys, &release).is_ok());
-        assert!(nightly_digest("nightly", VERSION, "horizon.zip", &keys, &release).is_err());
+        assert!(nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, &release).is_err());
+    }
+
+    #[test]
+    fn official_files_come_from_github_and_this_forks_from_codeberg() {
+        assert_eq!(
+            asset_url_in(OFFICIAL_REPO, "nightly", "SHA256SUMS"),
+            "https://github.com/horizon-rust/horizon/releases/download/nightly/SHA256SUMS"
+        );
+        assert_eq!(
+            asset_url("launcher@0.2.1-offline", "horizon-launcher-windows-x64.zip"),
+            "https://codeberg.org/unstblmndz/Horizon-offline/releases/download/launcher@0.2.1-offline/horizon-launcher-windows-x64.zip"
+        );
     }
 }

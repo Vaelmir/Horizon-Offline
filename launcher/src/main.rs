@@ -1509,9 +1509,15 @@ impl Launcher {
                             self.preparing = false;
                             // Play pressed before the version was prepared plays now.
                             if let Some(tag) = self.play_when_prepared.take() {
-                                if error.is_none() && backend::check_prepared(&tag) {
+                                let played = error.is_none() && backend::check_prepared(&tag);
+                                if played {
                                     self.starting_pack = None;
                                     self.start_client(tag);
+                                } else {
+                                    // A preparation that could not finish must not leave a
+                                    // friend code or quick-play flag for the next start.
+                                    self.joining = None;
+                                    self.quick_play = None;
                                 }
                             }
                             if let (None, Some(started)) = (&error, self.prepare_started.take()) {
@@ -1794,7 +1800,10 @@ impl Launcher {
             let log = |line| {
                 let _ = tx.send(Msg::Line(Job::Prepare, line));
             };
-            let result = backend::preparer(&tag, &minecraft, from, &log)
+            // A local install first; the public Minecraft 26.3 files are downloaded only
+            // when none can satisfy the preparation, so an offline first prepare still
+            // works with a complete own install.
+            let result = backend::preparer_with_assets(&tag, &minecraft, from, &log)
                 .inspect(|(_, minecraft)| backend::sounds(&tag, minecraft, &log))
                 .map(|(p, _)| {
                     backend::set_prepare_step(backend::PrepareStep::Prepare);
@@ -1849,6 +1858,12 @@ impl Launcher {
             return;
         };
         if !self.can_start(&tag) {
+            // Not prepared yet: download Minecraft files from Mojang into Horizon's own
+            // data folder, then prepare and play — no Microsoft account ownership needed.
+            if !self.preparing {
+                self.play_when_prepared = Some(tag.clone());
+                self.prepare(backend::MinecraftFrom::Install);
+            }
             return;
         }
         // Native mods the start's automatic update moved on: the game they are built into is
@@ -4746,7 +4761,8 @@ impl Launcher {
     pub(crate) fn quick_play(&mut self, flag: &'static str, value: String) {
         self.quick_play = Some((flag, value));
         self.play();
-        if self.starting_client.is_none() {
+        // A pending preparation keeps the flag for the start it leads to.
+        if self.starting_client.is_none() && self.play_when_prepared.is_none() {
             self.quick_play = None;
         }
     }
@@ -4757,7 +4773,7 @@ impl Launcher {
         }
         self.joining = Some(self.friend_code.text().to_string());
         self.play();
-        if self.starting_client.is_none() {
+        if self.starting_client.is_none() && self.play_when_prepared.is_none() {
             self.joining = None;
         }
     }

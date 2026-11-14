@@ -80,7 +80,7 @@ impl Session {
                     None => instances::selected(),
                 };
                 let tag = instance.resolve_version(arg_str(args, "version"))?;
-                let mut cmd = backend::client(&tag)?;
+                let mut cmd = backend::client(&tag, false)?;
                 instances::apply(&mut cmd, &instance)?;
                 cmd.args(game_tools::control_args());
                 if let Some(world) = arg_str(args, "world") {

@@ -1,7 +1,7 @@
 //! Everything that is not UI: GitHub, installs, resource preparation, the game's processes and
 //! updates. The GUI, the CLI and the MCP server all go through this module. Functions here
 //! block; the GUI runs them on threads and reads their messages.
-use crate::{account, mojang, sources};
+use crate::{account, assets, mojang, sources};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -10,6 +10,13 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 pub const REPO: &str = "unstblmndz/Horizon-offline";
+/// Where the game's releases and Nightlies come from: the official repository (its releases page is
+/// playhorizon.dev/releases). Launcher updates stay on [`REPO`], so this build never replaces itself
+/// with an upstream launcher, which would bring the Microsoft ownership gate back.
+pub const OFFICIAL_REPO: &str = "horizon-rust/horizon";
+/// The suffix a launcher release must carry to replace this build: only Horizon Offline builds do,
+/// so an upstream `launcher@` release can never overwrite the offline launcher.
+pub const OFFLINE_LAUNCHER_SUFFIX: &str = "-offline";
 pub const README_URL: &str = "https://github.com/horizon-rust/horizon/blob/main/launcher/README.md";
 /// The players' page on connecting an AI agent (the website's docs/agents.md).
 pub const AGENT_DOCS_URL: &str = "https://playhorizon.dev/docs/agents";
@@ -673,12 +680,23 @@ pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
     release_order(a).cmp(&release_order(b))
 }
 
-/// Every published release of the repository, both kinds, as GitHub's JSON (kept on disk with its
-/// ETag, and read through Kira's mirror past GitHub's rate limit: [`crate::github`]).
+/// Every published release of this fork, both kinds, as Codeberg's JSON (kept on disk with its
+/// ETag, and read through Kira's mirror past GitHub's rate limit: [`crate::github`]). Launcher
+/// updates are read from here, never from the official repository.
 fn release_list() -> Result<serde_json::Value, String> {
     crate::github::json(&format!(
         "{CODEBERG_API}/repos/{REPO}/releases?per_page=100"
     ))
+}
+
+/// The official repository's releases, where the game's Nightlies are published (the same list
+/// playhorizon.dev/releases shows). GitHub's limit is shared by everyone on a network, so a
+/// failure falls back to this fork's releases instead of leaving the launcher with no versions.
+fn game_release_list() -> Result<serde_json::Value, String> {
+    let official = format!("https://api.github.com/repos/{OFFICIAL_REPO}/releases?per_page=100");
+    crate::github::json(&official).or_else(|official| {
+        release_list().map_err(|fork| format!("{official}; {fork}"))
+    })
 }
 
 /// The releases in `list` whose tag passes `keep`, newest first, with the asset named `asset`.
@@ -729,11 +747,17 @@ fn is_launcher_tag(tag: &str) -> bool {
     launcher_version(tag).is_some()
 }
 
+/// Whether `tag` is one of this fork's launcher releases, the only ones allowed to replace this
+/// binary: an upstream launcher would restore the Microsoft ownership gate.
+fn is_offline_launcher_tag(tag: &str) -> bool {
+    launcher_version(tag).is_some_and(|v| v.ends_with(OFFLINE_LAUNCHER_SUFFIX))
+}
+
 /// Published Horizon builds, newest first: the current Nightly (the only build Horizon ships since
 /// 2026-10-28, docs/release-flow.md), the last week's Nightlies, then the releases from before.
 /// Drafts never reach the anonymous API, and launcher releases are left out.
 pub fn releases() -> Result<Vec<Release>, String> {
-    Ok(game_releases(&release_list()?))
+    Ok(game_releases(&game_release_list()?))
 }
 
 /// The game's builds in `list`, newest first. A Nightly is listed under the version it installs as
@@ -794,7 +818,7 @@ fn launcher_releases_in_with(
     list: &serde_json::Value,
     json: impl Fn(String) -> Result<serde_json::Value, String>,
 ) -> Vec<Release> {
-    let found = parse_releases(list, launcher_asset(), is_launcher_tag);
+    let found = parse_releases(list, launcher_asset(), is_offline_launcher_tag);
     if found.iter().any(|r| r.asset.is_some()) {
         return found;
     }
@@ -813,7 +837,7 @@ fn launcher_releases_in_with(
             let one = parse_releases(
                 &serde_json::json!([release]),
                 launcher_asset(),
-                is_launcher_tag,
+                is_offline_launcher_tag,
             );
             if one.iter().any(|r| r.asset.is_some()) {
                 return one;
@@ -923,15 +947,36 @@ pub fn links() -> Links {
         .map_or_else(Links::default, |text| Links::parse(&text))
 }
 
+/// The folder a portable copy keeps everything in: the executable's, when it can be written.
+/// A fresh ZIP extracted anywhere is self-contained; a read-only install or bundle falls back
+/// to the platform folders instead of failing.
+fn portable_root() -> Option<PathBuf> {
+    static PORTABLE: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    PORTABLE
+        .get_or_init(|| {
+            let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
+            let probe = dir.join(format!(".horizon-launcher-write-test-{}", std::process::id()));
+            fs::write(&probe, b"").ok()?;
+            let _ = fs::remove_file(&probe);
+            Some(dir)
+        })
+        .clone()
+}
+
 /// The launcher's data folder; `HORIZON_LAUNCHER_HOME` overrides it (for tests and scripts).
 pub fn data_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home);
     }
+    // An explicitly configured location wins, so relocating the data folder still works.
     // A location that does not open stands in as the default folders, as
     // `data_location::startup` makes it for the window: never a panic here.
     if let Ok(Some(roots)) = crate::data_location::configured_roots() {
         return roots.launcher;
+    }
+    // A fresh portable copy keeps everything beside its executable.
+    if let Some(dir) = portable_root() {
+        return dir;
     }
     dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -1111,7 +1156,13 @@ pub(crate) fn fetch_small(url: &str) -> Result<Option<Vec<u8>>, String> {
 
 /// The SHA-256 the release's signed checksums give for `asset`, or why it must not be installed.
 fn signed_digest(tag: &str, asset: &str) -> Result<String, String> {
-    crate::signed::digest(
+    signed_digest_in(REPO, tag, asset)
+}
+
+/// The signed SHA-256 of a game or launcher file in `repo`'s release `tag`.
+fn signed_digest_in(repo: &str, tag: &str, asset: &str) -> Result<String, String> {
+    crate::signed::digest_in(
+        repo,
         tag,
         asset,
         &horizon_release_sign::trusted_keys(),
@@ -1236,6 +1287,7 @@ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> 
                     )
                 })?;
             crate::signed::nightly_digest(
+                OFFICIAL_REPO,
                 github_tag,
                 &version,
                 asset,
@@ -1243,7 +1295,12 @@ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> 
                 fetch_small,
             )?
         }
-        None if is_game_tag(tag) => signed_digest(tag, asset)?,
+        // Official releases are signed on GitHub; the fork's fallback releases on Codeberg.
+        // Trying both keeps a release installable whichever list answered.
+        None if is_game_tag(tag) => signed_digest_in(OFFICIAL_REPO, tag, asset).or_else(|official| {
+            signed_digest_in(REPO, tag, asset)
+                .map_err(|fork| format!("{official}; {fork}"))
+        })?,
         None => return Err(format!("{tag} is not a Horizon release.")),
     };
     install_as(
@@ -2452,6 +2509,52 @@ pub fn set_prepare_step(step: PrepareStep) {
     PREPARE_STEP.store(step as usize, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// Downloads the Minecraft 26.3 files horizon-prepare needs into Horizon's own
+/// data folder (`<data_dir>/minecraft/`), in the official launcher layout.
+/// Files already present and valid are skipped. Independent of the Microsoft
+/// account owner gate: works for any player. After this, the installation can
+/// prepare and launch offline.
+pub fn download_assets(
+    cancel: &std::sync::atomic::AtomicBool,
+    log: &dyn Fn(String),
+) -> Result<String, String> {
+    assets::download_resources(assets::MINECRAFT_VERSION, 8, cancel, log)
+}
+
+/// Whether the Minecraft 26.3 files horizon-prepare needs are all present and
+/// valid in Horizon's own data folder, without downloading anything.
+pub fn assets_ready(log: &dyn Fn(String)) -> bool {
+    assets::is_ready(assets::MINECRAFT_VERSION, log)
+}
+
+/// Checks what the preparation needs and picks how to run it. When the player's own install
+/// cannot satisfy it, downloads the public Minecraft files Horizon needs and tries once more.
+/// A complete local install therefore prepares without the network, as it did before.
+pub fn preparer_with_assets(
+    tag: &str,
+    minecraft: &Path,
+    from: MinecraftFrom,
+    log: &dyn Fn(String),
+) -> Result<(Preparer, PathBuf), String> {
+    match preparer(tag, minecraft, from, log) {
+        Ok(prepared) => Ok(prepared),
+        Err(first) => {
+            // Files already present and valid are not downloaded again.
+            if assets_ready(log) {
+                return Err(first);
+            }
+            // The verification marker may be stale (a file was removed or changed): check
+            // and repair rather than trusting it.
+            assets::invalidate();
+            match download_assets(&crate::mojang::CANCEL, log) {
+                Ok(_) => preparer(tag, minecraft, from, log)
+                    .map_err(|second| format!("{first}\n{second}")),
+                Err(e) => Err(format!("{first}\n{e}")),
+            }
+        }
+    }
+}
+
 /// Checks what the preparation needs and picks how to run it. PLAY.txt describes the same
 /// steps: the player's own launcher install, the server jar from that version's own json, and
 /// Java (and Python, for versions before horizon-prepare). Also returns the Minecraft folder
@@ -2668,10 +2771,14 @@ pub fn game_home() -> PathBuf {
     if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home);
     }
-    // A location that does not open stands in as the default folders, as
-    // `data_location::startup` makes it for the window: never a panic here.
+    // The same configured location as the launcher's data folder, so saves and settings stay
+    // together when the player relocates them.
     if let Ok(Some(roots)) = crate::data_location::configured_roots() {
         return roots.game;
+    }
+    // A fresh portable copy keeps saves beside its executable too.
+    if let Some(dir) = portable_root() {
+        return dir;
     }
     dirs::data_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -3181,22 +3288,22 @@ pub fn play_step(step: &str) {
 /// The client's command, once the owner gate lets it start and its resources are prepared. Past
 /// the gate, a sign-in that can't be renewed (no network, expired) still lets the game start,
 /// offline.
-pub fn client(tag: &str) -> Result<Command, String> {
-    client_as(tag, None)
+pub fn client(tag: &str, offline_without_owner: bool) -> Result<Command, String> {
+    client_as(tag, None, offline_without_owner)
 }
 
 /// What the command line adds to a refusal to play for want of an account.
 pub const SIGN_IN_HINT: &str = "Sign in with `horizon-launcher account sign-in`.";
 
 /// [`client`], playing as `who` for this launch only (`play --account`).
-pub fn client_as(tag: &str, who: Option<&account::Player>) -> Result<Command, String> {
+pub fn client_as(tag: &str, who: Option<&account::Player>, offline_without_owner: bool) -> Result<Command, String> {
     if let Some(error) = game_architecture_launch_error(tag) {
         return Err(error);
     }
     play_step("reading the sign-in");
     let hint = |refused: String| format!("{refused} {}", crate::i18n::tr(SIGN_IN_HINT));
     let session = match who {
-        None => account::session_for_game(&game_home(), false).map_err(|refused| {
+        None => account::session_for_game(&game_home(), offline_without_owner).map_err(|refused| {
             // A keyring that didn't answer isn't a missing sign-in (#12179).
             match refused.keyring {
                 Some(why) => why,
@@ -3376,9 +3483,28 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 pub fn releases_and_updates(
     on_releases: impl FnOnce(Result<Vec<Release>, String>),
 ) -> Result<Updates, String> {
-    releases_and_updates_with(release_list, installed, launcher_releases_in, on_releases)
+    // The game's list comes from the official repository; the launcher's from this fork, whose
+    // offline builds are the only ones allowed to replace this binary. A launcher-list failure
+    // never costs the player the game list and its update.
+    let list = match game_release_list() {
+        Ok(list) => list,
+        Err(e) => {
+            on_releases(Err(e.clone()));
+            return Err(e);
+        }
+    };
+    let releases = game_releases(&list);
+    let installed_versions = installed();
+    let horizon = horizon_update(&installable_updates(&releases), &installed_versions)
+        .or_else(|| architecture_update(&releases, &installed_versions));
+    on_releases(Ok(releases));
+    let launcher = release_list()
+        .map(|fork| launcher_update(&launcher_releases_in(&fork)))
+        .unwrap_or(None);
+    Ok(Updates { horizon, launcher })
 }
 
+#[cfg(test)]
 fn releases_and_updates_with(
     load: impl FnOnce() -> Result<serde_json::Value, String>,
     installed: impl FnOnce() -> Vec<String>,
@@ -3949,6 +4075,12 @@ pub(crate) fn already_in_place(installed: Option<&str>, tag: &str) -> bool {
 /// working; `restart` starts the new one. When the file there already is that release or
 /// a newer one (updated from the command line or another window), there is nothing to do.
 pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
+    if !is_offline_launcher_tag(&release.tag) {
+        return Err(format!(
+            "{} is not a Horizon Offline launcher build: keeping this launcher.",
+            release.tag
+        ));
+    }
     if let Some(staged) = stage_update(release, &progress)? {
         let work = update_work_dir();
         let placed = place_checked(&work, &staged, place_staged);
@@ -4529,9 +4661,16 @@ pub struct Settings {
     /// Developer options (hidden: seven clicks on the sidebar's launcher version reveal them):
     /// offline names play without an account that owns the game, in the window only
     /// (`account::Accounts::play_as_with`, `account::launch_for_game`). Never a download: the game still
-    /// comes from the player's own install. Off by default, and absent from the file while off.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// comes from the player's own install. On by default: the Microsoft ownership gate is
+    /// removed so offline names can play without an account that owns the game.
+    #[serde(default = "default_dev_offline")]
     pub dev_offline: bool,
+}
+
+/// The Microsoft ownership gate is removed: offline names can play without an account that
+/// owns the game.
+fn default_dev_offline() -> bool {
+    true
 }
 
 impl Settings {
@@ -4540,7 +4679,12 @@ impl Settings {
     }
     pub fn parse(text: &str) -> Self {
         let Ok(mut value) = serde_json::from_str::<serde_json::Value>(text) else {
-            return Self::default();
+            // No file yet: the field defaults' own values, not `Default`, so a setting whose
+            // default is on (`dev_offline`) is on for a fresh portable folder too.
+            return Self {
+                dev_offline: default_dev_offline(),
+                ..Self::default()
+            };
         };
         if let Some(fields) = value.as_object_mut() {
             // An appearance from a newer launcher is Dark, not a reason to lose every setting.
@@ -4580,7 +4724,10 @@ impl Settings {
                 fields.remove("language");
             }
         }
-        serde_json::from_value(value).unwrap_or_default()
+        serde_json::from_value(value).unwrap_or(Self {
+            dev_offline: default_dev_offline(),
+            ..Self::default()
+        })
     }
     /// Whether the launcher keeps its entry in the applications menu (Linux).
     pub fn desktop_entry(&self) -> bool {
@@ -5590,6 +5737,16 @@ pub fn {f}("
     }
 
     #[test]
+    fn dev_offline_defaults_on_and_false_persists() {
+        assert!(Settings::parse("{}").dev_offline);
+        let mut settings = Settings::parse("{}");
+        settings.dev_offline = false;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert!(text.contains(r#""dev_offline":false"#), "{text}");
+        assert!(!Settings::parse(&text).dev_offline);
+    }
+
+    #[test]
     fn the_game_architecture_defaults_to_auto_and_persists_manual_choices() {
         assert_eq!(
             Settings::parse("{}").game_architecture,
@@ -6124,12 +6281,12 @@ pub fn {f}("
                     .push(url.rsplit('/').next().unwrap_or("").to_string());
                 if url.ends_with("matching-refs/tags/launcher@") {
                     Ok(serde_json::json!(if with_new {
-                        vec![serde_json::json!({"ref": "refs/tags/launcher@0.2.0"})]
+                        vec![serde_json::json!({"ref": "refs/tags/launcher@0.2.0-offline"})]
                     } else {
                         Vec::new()
                     }))
                 } else if url.ends_with("matching-refs/tags/launcher-v") {
-                    Ok(serde_json::json!([{"ref": "refs/tags/launcher-v0.17.0"}]))
+                    Ok(serde_json::json!([{"ref": "refs/tags/launcher-v0.17.0-offline"}]))
                 } else {
                     Ok(release(url.rsplit('/').next().unwrap_or("")))
                 }
@@ -6138,13 +6295,13 @@ pub fn {f}("
             .map(|r| r.tag)
             .collect::<Vec<_>>()
         };
-        assert_eq!(lookup(true), ["launcher@0.2.0"]);
-        assert_eq!(*asked.borrow(), ["launcher@", "launcher@0.2.0"]);
+        assert_eq!(lookup(true), ["launcher@0.2.0-offline"]);
+        assert_eq!(*asked.borrow(), ["launcher@", "launcher@0.2.0-offline"]);
         // Before the first `launcher@` release, the `launcher-v` ones.
-        assert_eq!(lookup(false), ["launcher-v0.17.0"]);
+        assert_eq!(lookup(false), ["launcher-v0.17.0-offline"]);
         assert_eq!(
             *asked.borrow(),
-            ["launcher@", "launcher-v", "launcher-v0.17.0"]
+            ["launcher@", "launcher-v", "launcher-v0.17.0-offline"]
         );
     }
 
@@ -6208,6 +6365,26 @@ pub fn {f}("
             Some("imported-2026-11-01-abcdef0"),
             &["imported-2026-11-01-abcdef0".to_string()]
         ));
+    }
+
+    #[test]
+    fn an_upstream_launcher_is_never_installed_over_this_build() {
+        assert!(is_offline_launcher_tag("launcher@0.2.64-offline"));
+        assert!(!is_offline_launcher_tag("launcher@0.2.64"));
+        let releases = parse_releases(
+            &serde_json::json!([{
+                "tag_name": "launcher@99.0.0",
+                "assets": [{"name": LAUNCHER_ASSET.unwrap_or("unsupported"),
+                    "browser_download_url": "https://example.test/launcher", "size": 1}]
+            }]),
+            LAUNCHER_ASSET,
+            is_launcher_tag,
+        );
+        let error = self_update(&releases[0], |_| {}).unwrap_err();
+        assert!(
+            error.contains("not a Horizon Offline launcher build"),
+            "{error}"
+        );
     }
 
     /// The Nightly is the only build Horizon ships (docs/release-flow.md): every launcher takes the

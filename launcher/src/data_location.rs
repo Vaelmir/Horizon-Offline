@@ -35,9 +35,23 @@ pub fn bootstrap_path() -> Result<PathBuf> {
     {
         return pointer_path(Path::new(&path));
     }
-    dirs::config_dir()
-        .map(|p| p.join("horizon-launcher-location").join("location.json"))
-        .ok_or_else(|| "Cannot locate the platform configuration folder for location.json".into())
+    // An existing platform pointer is an explicit choice: honor it before a portable default,
+    // so a player who relocated the data folder keeps it.
+    let platform = dirs::config_dir()
+        .map(|p| p.join("horizon-launcher-location").join("location.json"));
+    if let Some(platform) = &platform {
+        if platform.is_file() {
+            return Ok(platform.clone());
+        }
+    }
+    // Use the launcher's own directory so it works out of the box
+    // wherever the user extracted the ZIP.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            return Ok(dir.join("horizon-launcher-location").join("location.json"));
+        }
+    }
+    platform.ok_or_else(|| "Cannot locate the platform configuration folder for location.json".into())
 }
 
 fn overridden(name: &str) -> bool {

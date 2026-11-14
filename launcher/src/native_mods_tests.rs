@@ -2037,3 +2037,33 @@ fn a_build_smart_app_control_blocked_says_how_to_build() {
     let e = run(cmd, "Compiling the game", |_| {}).unwrap_err();
     assert!(!e.contains("Smart App Control"), "{e}");
 }
+
+#[test]
+fn nightly_names_and_short_commits_are_recognized_without_github() {
+    // A Nightly's last word is its commit; only a full one needs no lookup.
+    assert_eq!(nightly_revision("nightly-2026-11-13-9f42064"), Some("9f42064"));
+    let full = "0123456789abcdef0123456789abcdef01234567";
+    assert_eq!(nightly_revision(&format!("nightly-2026-11-13-{full}")), Some(full));
+    // A Nightly name that ends in a date word is no commit, and neither is a local version.
+    assert_eq!(nightly_revision("nightly-2026-11-13"), None);
+    assert!(is_short_revision("9f42064"));
+    assert!(is_revision(full));
+    assert!(!is_short_revision("26.3"));
+    assert!(!is_short_revision("nightly-2026-11-13-9f42064"));
+}
+
+#[test]
+fn a_local_version_is_refused_without_asking_github() {
+    // 26.3 is a folder name, not a commit nor a release tag: no request is made, and the
+    // answer says what to do instead.
+    let e = revision_of("26.3").unwrap_err();
+    assert!(e.contains("no GitHub tag to look up"), "{e}");
+}
+
+#[test]
+fn an_unknown_revision_is_never_an_empty_source_folder() {
+    let e = source("26.3").unwrap_err();
+    assert!(!e.is_empty());
+    let dir = root().join("source").join("26.3");
+    assert!(!dir.join(".horizon-revision").is_file());
+}

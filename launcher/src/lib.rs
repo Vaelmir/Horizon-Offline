@@ -1,4 +1,5 @@
 //! The launcher's core, shared by the GUI, the CLI and the MCP server.
+pub mod assets;
 pub mod account;
 pub mod agents;
 pub mod backend;

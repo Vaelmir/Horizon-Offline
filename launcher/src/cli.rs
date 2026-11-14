@@ -1006,7 +1006,7 @@ pub fn command() -> clap::Command {
 pub const AI_COMMANDS: [&str; 2] = ["mcp", "agent-config"];
 
 /// The keys `settings` sets.
-const SETTING_KEYS: [&str; 15] = [
+const SETTING_KEYS: [&str; 16] = [
     "selected-version",
     "minecraft-dir",
     "server-dir",
@@ -1022,6 +1022,7 @@ const SETTING_KEYS: [&str; 15] = [
     "background",
     "native-profile",
     "native-cache-gib",
+    "dev-offline",
 ];
 
 fn on_off(value: &str) -> Result<bool, String> {
@@ -1130,6 +1131,13 @@ fn set_setting(s: &mut backend::Settings, key: &str, value: &str) -> Result<(), 
                 s.proxy = Some(value.trim().to_string());
             }
         }
+        "dev-offline" => {
+            s.dev_offline = match value {
+                "on" | "1" | "true" | "yes" => true,
+                "off" | "0" | "false" | "no" => false,
+                _ => return Err(format!("{value}: say on or off")),
+            };
+        }
         _ => return Err(format!("No setting {key}.")),
     }
     Ok(())
@@ -1156,6 +1164,7 @@ fn settings_json(s: &backend::Settings) -> serde_json::Value {
         "native_profile": native_mods::Profile::chosen(s).name(),
         "native_cache_gib": s.native_cache_gib.unwrap_or(native_mods::DEFAULT_CACHE_GIB),
         "no_ai": backend::no_ai(),
+        "dev_offline": s.dev_offline,
     })
 }
 
@@ -1461,13 +1470,24 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
         } => {
             let tag = backend::resolve_version(version.as_deref())?;
             let minecraft = backend::minecraft_dir(minecraft)?;
-            let from = if download {
-                backend::MinecraftFrom::Mojang
+            // --download is the owner-gated Mojang path. Otherwise a local install is tried
+            // first; only when none can satisfy the preparation are the public 26.3 files
+            // downloaded into Horizon's own folder.
+            let (preparer, minecraft) = if download {
+                backend::preparer(
+                    &tag,
+                    &minecraft,
+                    backend::MinecraftFrom::Mojang,
+                    &|line| eprintln!("{line}"),
+                )?
             } else {
-                backend::MinecraftFrom::Install
+                backend::preparer_with_assets(
+                    &tag,
+                    &minecraft,
+                    backend::MinecraftFrom::Install,
+                    &|line| eprintln!("{line}"),
+                )?
             };
-            let (preparer, minecraft) =
-                backend::preparer(&tag, &minecraft, from, &|line| eprintln!("{line}"))?;
             backend::sounds(&tag, &minecraft, &|line| println!("{line}"));
             match preparer {
                 backend::Preparer::Process(cmd) => attached(cmd)?,
@@ -1542,8 +1562,9 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
             if let Some(who) = &who {
                 accounts.play_as(account::store(), who.clone())?;
             }
+            let settings = backend::Settings::load();
             let mut cmd =
-                backend::client_as(&instance.resolve_version(version.as_deref())?, who.as_ref())?;
+                backend::client_as(&instance.resolve_version(version.as_deref())?, who.as_ref(), settings.dev_offline)?;
             instances::apply(&mut cmd, &instance)?;
             if let Some(code) = join {
                 backend::join_friend(&mut cmd, &code)?;
@@ -3768,7 +3789,8 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<(), String> {
             )?)
         }
         ModpackCmd::Play { pack, version } => {
-            let mut cmd = backend::client(&backend::resolve_version(version.as_deref())?)?;
+            let settings = backend::Settings::load();
+            let mut cmd = backend::client(&backend::resolve_version(version.as_deref())?, settings.dev_offline)?;
             modpacks::apply_profile(&mut cmd, &work(&pack)?)?;
             attached(cmd)?
         }
