@@ -236,7 +236,10 @@ pub fn best_fit_auto<'a>(
         return Some(*v);
     }
     // 2. Newest that moves the build to its own commit alone.
-    if let Some(v) = usable.iter().find(|v| matches!(fits(v), Some(Fit::MovesTo { .. }))) {
+    if let Some(v) = usable
+        .iter()
+        .find(|v| matches!(fits(v), Some(Fit::MovesTo { .. })))
+    {
         return Some(*v);
     }
     // 3. Relax hard exclusion: newest usable version so the build can attempt
@@ -422,7 +425,12 @@ mod tests {
             Some("1.0.0")
         );
         let none_fit = project(vec![version("1.2.0", Some(40), OTHER, &[])]);
-        assert_eq!(picked(&none_fit, &plays(Some(9)), &[]), None);
+        // No version fits or moves the build alone, so the newest usable one is kept for the
+        // backward-compatibility shims instead of dropping the mod.
+        assert_eq!(
+            picked(&none_fit, &plays(Some(9)), &[]).as_deref(),
+            Some("1.2.0")
+        );
     }
 
     #[test]
