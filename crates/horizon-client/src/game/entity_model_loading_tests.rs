@@ -236,7 +236,7 @@ fn armor_equipment_loads_without_an_entity_model_document() {
 }
 
 #[test]
-fn content_mods_equipment_loads_under_its_namespace() {
+fn equipment_loads_from_every_namespace_and_reloads_with_a_server_pack() {
     let root = FixtureRoot::new();
     let equipment = root.0.join("assets/gems/equipment");
     fs::create_dir_all(&equipment).unwrap();
@@ -249,17 +249,29 @@ fn content_mods_equipment_loads_under_its_namespace() {
         .unwrap(),
     )
     .unwrap();
-    // Not a content root: other namespaces stay unread, as before.
-    assert!(ArmorStandAssets::load(&root.0, None).equipment.is_empty());
-    fs::write(
-        root.0.join(horizon_items::content_namespaces::MARKER),
-        br#"["gems"]"#,
-    )
-    .unwrap();
-    let assets = ArmorStandAssets::load(&root.0, None);
+    let mut assets = ArmorStandAssets::load(&root.0, None);
     assert_eq!(
         assets.equipment["gems:ruby"]["humanoid_leggings"],
         vec![("gems:entity/equipment/humanoid_leggings/ruby".into(), None)]
+    );
+    // A server resource pack's own namespace (Nexo on Yakisova) loads without a content marker.
+    let nexo = root.0.join("assets/nexo/equipment");
+    fs::create_dir_all(&nexo).unwrap();
+    fs::write(
+        nexo.join("crimson_wyrm.json"),
+        serde_json::to_vec(&json!({"layers": {
+            "humanoid": [{"texture": "nexo:crimson_wyrm"}]
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
+    assets.reload_equipment(&root.0);
+    assert_eq!(
+        assets.equipment["nexo:crimson_wyrm"]["humanoid"],
+        vec![(
+            "nexo:entity/equipment/humanoid/crimson_wyrm".into(),
+            None
+        )]
     );
 }
 

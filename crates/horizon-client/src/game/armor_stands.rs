@@ -124,8 +124,19 @@ impl ArmorStandAssets {
         let mut equipment = HashMap::new();
         let mut trim_overrides = HashMap::new();
         // EquipmentAssetManager reads every namespace: vanilla's and the content mods'.
-        let namespaces = std::iter::once("minecraft".to_owned())
-            .chain(horizon_client::mod_content::namespaces(root));
+        // EquipmentAssetManager reads every namespace in the root: vanilla's, content mods',
+        // and a server resource pack's own (Yakisova's Nexo armour lives in `nexo:`).
+        let mut namespaces = vec!["minecraft".to_owned()];
+        if let Ok(entries) = std::fs::read_dir(root.join("assets")) {
+            for entry in entries.flatten() {
+                if entry.path().join("equipment").is_dir()
+                    && let Some(name) = entry.file_name().to_str()
+                    && !namespaces.iter().any(|n| n == name)
+                {
+                    namespaces.push(name.to_owned());
+                }
+            }
+        }
         for namespace in namespaces {
             let Ok(entries) = std::fs::read_dir(root.join(format!("assets/{namespace}/equipment")))
             else {
@@ -184,8 +195,11 @@ impl ArmorStandAssets {
         }
     }
     /// Trim data of reloaded resources (the models stay).
-    pub fn reload_trims(&mut self, root: &std::path::Path) {
+    /// Equipment and trim data of reloaded resources (the models stay). A server resource
+    /// pack can change or add equipment assets, which the player and armour-stand layers read.
+    pub fn reload_equipment(&mut self, root: &std::path::Path) {
         let fresh = Self::load(root, None);
+        self.equipment = fresh.equipment;
         self.trim_overrides = fresh.trim_overrides;
         self.trims = fresh.trims;
         self.root = fresh.root;
