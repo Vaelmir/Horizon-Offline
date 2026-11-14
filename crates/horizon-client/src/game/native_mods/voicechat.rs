@@ -18,7 +18,11 @@ pub fn voicechat_tick(game: &mut Game) {
     let _ = game;
 }
 
-pub fn voicechat_hud(game: &mut Game, batch: &mut HudBatch, corners: &mut crate::extras_hud::Corners) {
+pub fn voicechat_hud(
+    game: &mut Game,
+    batch: &mut HudBatch,
+    corners: &mut crate::extras_hud::Corners,
+) {
     let _ = game;
     let _ = batch;
     let _ = corners;

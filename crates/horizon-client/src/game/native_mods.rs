@@ -7,14 +7,14 @@
 //! Currently stub implementations - full mod source can be added here.
 
 pub mod appleskin;
-pub mod mods_3d;
+pub mod armor_status;
 pub mod dynamic_fps;
+pub mod fps_overlay;
+pub mod minimap;
+pub mod mods_3d;
 pub mod smarttools;
 pub mod voicechat;
-pub mod minimap;
 pub mod zoom;
-pub mod fps_overlay;
-pub mod armor_status;
 
 /// Initialize all native mods (called from game startup).
 pub fn init() {
@@ -27,18 +27,34 @@ pub fn tick(_game: &mut crate::game::Game) {
 }
 
 /// Call this each render tick to draw mod HUD elements.
-pub fn render_hud(_game: &mut crate::game::Game, _batch: &mut crate::hud::HudBatch, _corners: &mut crate::extras_hud::Corners) {
+pub fn render_hud(
+    _game: &mut crate::game::Game,
+    _batch: &mut crate::hud::HudBatch,
+    _corners: &mut crate::extras_hud::Corners,
+) {
     // No-op placeholder
 }
 
 /// Call this when the title screen draws its buttons.
-pub fn title_buttons(_title: &crate::title::Title, _w: f32, _h: f32) -> core::ops::ControlFlow<Vec<u8>> {
+pub fn title_buttons(
+    _title: &crate::title::Title,
+    _w: f32,
+    _h: f32,
+) -> core::ops::ControlFlow<Vec<u8>> {
     use core::ops::ControlFlow;
     ControlFlow::Continue(())
 }
 
 /// Call this when the title screen draws its content.
-pub fn title_draw(_title: &crate::title::Title, _atlas: &crate::hud::HudAtlas, _items: Option<&crate::item_render::ItemRenderer>, _batch: &mut crate::hud::HudBatch, _cursor: (f32, f32), _hide_splash: bool, _hide_server_address: bool) -> core::ops::ControlFlow<()> {
+pub fn title_draw(
+    _title: &crate::title::Title,
+    _atlas: &crate::hud::HudAtlas,
+    _items: Option<&crate::item_render::ItemRenderer>,
+    _batch: &mut crate::hud::HudBatch,
+    _cursor: (f32, f32),
+    _hide_splash: bool,
+    _hide_server_address: bool,
+) -> core::ops::ControlFlow<()> {
     use core::ops::ControlFlow;
     ControlFlow::Break(())
 }
