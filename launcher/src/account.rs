@@ -1716,8 +1716,6 @@ pub enum Player {
     GameName,
 }
 
-
-
 /// The secrets an account keeps in `store`, if it still has them there.
 fn secrets_in(store: &dyn SecretStore, uuid: &str) -> Option<Secrets> {
     store
@@ -2077,13 +2075,23 @@ pub fn launch(
 /// No ownership gate: the game always starts, offline without a session or owner. Downloads never
 /// come through here; `backend::download_for_owner` uses [`launch`] itself for game downloads.
 pub fn launch_for_game(
-    _ep: &Endpoints,
-    _client_id: Option<&str>,
-    _store: &dyn SecretStore,
-    _accounts: &mut Accounts,
-    _offline_without_owner: bool,
+    ep: &Endpoints,
+    client_id: Option<&str>,
+    store: &dyn SecretStore,
+    accounts: &mut Accounts,
+    offline_without_owner: bool,
 ) -> Result<Launch, NoOwner> {
-    Ok(Launch::default())
+    if accounts.selected().is_none() && accounts.offline_selected.is_none() {
+        accounts.selected = accounts.accounts.first().map(|a| a.uuid.clone());
+    }
+    // A signed-in owner gets the session `launch` builds (online play, #16105). Without an
+    // owner, offline names still play when the offline option is on; a missing or expired
+    // Microsoft token is not an error then. The MCP server passes `false` and keeps the gate.
+    match launch(ep, client_id, store, accounts) {
+        Ok(pass) => Ok(pass),
+        Err(_) if offline_without_owner => Ok(Launch::default()),
+        Err(error) => Err(error),
+    }
 }
 
 /// Write the session for the game, readable by this user only, in a fresh file it deletes

@@ -691,25 +691,32 @@ fn any_owner_opens_the_gate_and_the_one_who_plays_brings_the_session() {
 }
 
 #[test]
-fn offline_names_play_only_beside_an_owner() {
+fn offline_names_play_without_an_owner_when_the_option_is_on() {
     let store = MemoryStore::default();
     let mut accounts = Accounts::default();
-    // Offline names always play: no owner check.
     accounts
         .play_as(&store, Player::Offline("Builder_1".into()))
         .unwrap();
     assert_eq!(accounts.offline, ["Builder_1"]);
     assert_eq!(accounts.player(), Player::Offline("Builder_1".into()));
-    // The game starts offline: no request, no session, and no owner to download the game for.
+    // The ungated option starts the game offline: no request, no session, no owner.
     let (_, ep) = mock(|_| {});
-    assert!(launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).is_ok());
+    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, true).unwrap();
+    assert!(pass.session.is_none() && pass.owner.is_none() && pass.offline.is_none());
     // Offline names stay even when all accounts sign out.
     accounts.remove(&store, UUID).unwrap();
     assert_eq!(accounts.offline, ["Builder_1"]);
     assert_eq!(accounts.player(), Player::Offline("Builder_1".into()));
-    // No account at all: launch_for_game always starts offline without an owner check.
-    let (_, ep) = mock(|_| {});
-    assert!(launch_for_game(&ep, Some("test-client"), &store, &mut Accounts::default(), false).is_ok());
+    // The MCP server's `false` keeps the owner gate.
+    assert!(launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).is_err());
+    assert!(launch_for_game(
+        &ep,
+        Some("test-client"),
+        &store,
+        &mut Accounts::default(),
+        true
+    )
+    .is_ok());
     // Another offline name plays too.
     assert!(accounts
         .play_as(&store, Player::Offline("Builder_2".into()))
@@ -720,19 +727,22 @@ fn offline_names_play_only_beside_an_owner() {
 fn the_developer_option_off_is_the_owner_gate() {
     let store = MemoryStore::default();
     let mut accounts = Accounts::default();
-    // Offline names always play: no owner check, even without the developer option.
     accounts
         .play_as_with(&store, Player::Offline("Builder_1".into()), false)
         .unwrap();
     assert_eq!(accounts.player(), Player::Offline("Builder_1".into()));
-    // launch_for_game always starts offline without an owner check.
+    // Without the option an offline name is refused, as the strict gate always did.
     let (_, ep) = mock(|_| {});
-    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).unwrap();
-    assert!(pass.session.is_none() && pass.owner.is_none() && pass.offline.is_none());
-    // Even an account that doesn't own the game doesn't block offline play.
+    assert!(launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).is_err());
+    // Even an account that doesn't own the game doesn't pass the strict gate.
+    let (_, ep) = mock(|m| m.owns_game = false);
     let mut accounts = signed_in(&store, &secrets("mc-token", false));
+    assert!(launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).is_err());
+    // A real owner still plays online with the strict gate.
+    let (_, ep) = mock(|_| {});
+    let mut accounts = signed_in(&store, &secrets("mc-token", true));
     let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).unwrap();
-    assert!(pass.session.is_none() && pass.owner.is_none() && pass.offline.is_none());
+    assert!(pass.session.is_some() && pass.owner.is_some());
 }
 
 #[test]
@@ -749,21 +759,29 @@ fn the_developer_option_plays_offline_names_without_an_owner() {
     let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, true).unwrap();
     assert!(pass.session.is_none() && pass.owner.is_none() && pass.offline.is_none());
     assert!(m.lock().unwrap().log.is_empty());
-    // Beside an account the services say doesn't own the game: the same, still no owner.
+    // Beside an account the services say doesn't own the game: the same, still no session.
     let (_, ep) = mock(|m| m.owns_game = false);
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     accounts
         .play_as_with(&store, Player::Offline("Builder_1".into()), true)
         .unwrap();
-    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, true).unwrap();
-    assert!(pass.session.is_none() && pass.owner.is_none());
-    // The Microsoft account still has owns:true in its secrets, but ownership no longer gates play.
     assert!(accounts.has_owner(&store));
-    // A real owner's secrets are still present in the keychain, but ownership no longer gates play.
+    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, true).unwrap();
+    assert!(pass.session.is_none());
+    // The Microsoft account still has owns:true in its secrets, but ownership no longer gates play.
+    // A real owner's secrets are still present in the keychain, but an offline name gets no session.
+    let (_, ep) = mock(|_| {});
+    let mut accounts = signed_in(&store, &secrets("mc-token", true));
+    accounts
+        .play_as_with(&store, Player::Offline("Builder_1".into()), true)
+        .unwrap();
+    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, true).unwrap();
+    assert!(pass.session.is_none());
+    // A selected owner gets its session even with the offline option on (#16105).
     let (_, ep) = mock(|_| {});
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, true).unwrap();
-    assert!(pass.session.is_none() && pass.owner.is_none() && pass.offline.is_none());
+    assert!(pass.session.is_some() && pass.owner.is_some());
 }
 
 #[test]
