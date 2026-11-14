@@ -5,6 +5,7 @@
 //!
 //! These are wired into the game loop at the appropriate hook points.
 //! Currently stub implementations - full mod source can be added here.
+#![allow(dead_code, unused_variables)]
 
 pub mod appleskin;
 pub mod armor_status;
