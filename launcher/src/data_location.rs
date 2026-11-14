@@ -37,8 +37,8 @@ pub fn bootstrap_path() -> Result<PathBuf> {
     }
     // An existing platform pointer is an explicit choice: honor it before a portable default,
     // so a player who relocated the data folder keeps it.
-    let platform = dirs::config_dir()
-        .map(|p| p.join("horizon-launcher-location").join("location.json"));
+    let platform =
+        dirs::config_dir().map(|p| p.join("horizon-launcher-location").join("location.json"));
     if let Some(platform) = &platform {
         if platform.is_file() {
             return Ok(platform.clone());
@@ -51,7 +51,8 @@ pub fn bootstrap_path() -> Result<PathBuf> {
             return Ok(dir.join("horizon-launcher-location").join("location.json"));
         }
     }
-    platform.ok_or_else(|| "Cannot locate the platform configuration folder for location.json".into())
+    platform
+        .ok_or_else(|| "Cannot locate the platform configuration folder for location.json".into())
 }
 
 fn overridden(name: &str) -> bool {

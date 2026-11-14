@@ -112,7 +112,8 @@ mod tests {
         let signature = key.sign("v2099.01.01", sums.as_bytes());
         // GitHub as it answers for a signed release (any tag: the files are what a replay would serve).
         let signed = |url: &str| -> Result<Option<Vec<u8>>, String> {
-            assert!(url.starts_with("https://codeberg.org/unstblmndz/Horizon-offline/releases/download/"));
+            assert!(url
+                .starts_with("https://codeberg.org/unstblmndz/Horizon-offline/releases/download/"));
             Ok(Some(
                 if url.ends_with(".sig") {
                     signature.clone()
@@ -172,7 +173,14 @@ mod tests {
         };
         let nightly = serving(horizon_release_sign::NIGHTLY, VERSION);
         assert_eq!(
-            nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, &nightly),
+            nightly_digest(
+                OFFICIAL_REPO,
+                "nightly",
+                VERSION,
+                "horizon.zip",
+                &keys,
+                &nightly
+            ),
             Ok(sha256_hex(b"game"))
         );
         // Another version than the one signed (an older Nightly served as tonight's, or the reverse).
@@ -199,11 +207,20 @@ mod tests {
                 nightly(url)
             }
         };
-        let refused = nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, old).unwrap_err();
+        let refused = nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, old)
+            .unwrap_err();
         assert!(refused.contains("SHA256SUMS.v2.sig"), "{refused}");
         let release = serving("v0.2.81", "v0.2.81");
         assert!(digest("v0.2.81", "horizon.zip", &keys, &release).is_ok());
-        assert!(nightly_digest(OFFICIAL_REPO, "nightly", VERSION, "horizon.zip", &keys, &release).is_err());
+        assert!(nightly_digest(
+            OFFICIAL_REPO,
+            "nightly",
+            VERSION,
+            "horizon.zip",
+            &keys,
+            &release
+        )
+        .is_err());
     }
 
     #[test]

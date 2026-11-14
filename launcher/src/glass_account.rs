@@ -250,4 +250,3 @@ impl Launcher {
         .on_click(on_click)
     }
 }
-

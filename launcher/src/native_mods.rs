@@ -1328,9 +1328,7 @@ pub fn revision_of(version: &str) -> Result<String, String> {
             "{version} is not a Horizon commit and has no GitHub tag to look up. Install a Nightly or release, or ship the matching source beside the launcher."
         ));
     }
-    let url = format!(
-        "https://api.github.com/repos/horizon-rust/horizon/commits/{reference}"
-    );
+    let url = format!("https://api.github.com/repos/horizon-rust/horizon/commits/{reference}");
     let commit = crate::github::json(&url)?;
     commit["sha"]
         .as_str()
@@ -2094,9 +2092,7 @@ fn source(revision: &str) -> Result<PathBuf, String> {
         if let Some(dir) = cached(commit) {
             return Ok(dir);
         }
-        let archive = format!(
-            "https://github.com/horizon-rust/horizon/archive/{commit}.tar.gz"
-        );
+        let archive = format!("https://github.com/horizon-rust/horizon/archive/{commit}.tar.gz");
         let partial = root().join("source").join(format!(".{commit}.partial"));
         match unpack_archive(&archive, &partial, u64::MAX).and_then(|top| {
             fs::write(top.join(".horizon-revision"), commit).map_err(|e| e.to_string())?;

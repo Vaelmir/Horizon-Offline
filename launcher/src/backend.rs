@@ -694,9 +694,8 @@ fn release_list() -> Result<serde_json::Value, String> {
 /// failure falls back to this fork's releases instead of leaving the launcher with no versions.
 fn game_release_list() -> Result<serde_json::Value, String> {
     let official = format!("https://api.github.com/repos/{OFFICIAL_REPO}/releases?per_page=100");
-    crate::github::json(&official).or_else(|official| {
-        release_list().map_err(|fork| format!("{official}; {fork}"))
-    })
+    crate::github::json(&official)
+        .or_else(|official| release_list().map_err(|fork| format!("{official}; {fork}")))
 }
 
 /// The releases in `list` whose tag passes `keep`, newest first, with the asset named `asset`.
@@ -955,7 +954,10 @@ fn portable_root() -> Option<PathBuf> {
     PORTABLE
         .get_or_init(|| {
             let dir = std::env::current_exe().ok()?.parent()?.to_path_buf();
-            let probe = dir.join(format!(".horizon-launcher-write-test-{}", std::process::id()));
+            let probe = dir.join(format!(
+                ".horizon-launcher-write-test-{}",
+                std::process::id()
+            ));
             fs::write(&probe, b"").ok()?;
             let _ = fs::remove_file(&probe);
             Some(dir)
@@ -1297,10 +1299,11 @@ pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> 
         }
         // Official releases are signed on GitHub; the fork's fallback releases on Codeberg.
         // Trying both keeps a release installable whichever list answered.
-        None if is_game_tag(tag) => signed_digest_in(OFFICIAL_REPO, tag, asset).or_else(|official| {
-            signed_digest_in(REPO, tag, asset)
-                .map_err(|fork| format!("{official}; {fork}"))
-        })?,
+        None if is_game_tag(tag) => {
+            signed_digest_in(OFFICIAL_REPO, tag, asset).or_else(|official| {
+                signed_digest_in(REPO, tag, asset).map_err(|fork| format!("{official}; {fork}"))
+            })?
+        }
         None => return Err(format!("{tag} is not a Horizon release.")),
     };
     install_as(
@@ -3296,7 +3299,11 @@ pub fn client(tag: &str, offline_without_owner: bool) -> Result<Command, String>
 pub const SIGN_IN_HINT: &str = "Sign in with `horizon-launcher account sign-in`.";
 
 /// [`client`], playing as `who` for this launch only (`play --account`).
-pub fn client_as(tag: &str, who: Option<&account::Player>, offline_without_owner: bool) -> Result<Command, String> {
+pub fn client_as(
+    tag: &str,
+    who: Option<&account::Player>,
+    offline_without_owner: bool,
+) -> Result<Command, String> {
     if let Some(error) = game_architecture_launch_error(tag) {
         return Err(error);
     }

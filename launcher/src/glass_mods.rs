@@ -769,9 +769,7 @@ impl Launcher {
                 .flex_col()
                 .p(px(24.))
                 .child(detail_content)
-                .child(
-                    div().mt(px(24.)).child(button),
-                )
+                .child(div().mt(px(24.)).child(button))
                 .child(
                     div().flex().justify_center().mt(px(12.)).child(
                         ui::link(

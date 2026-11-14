@@ -1474,12 +1474,9 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
             // first; only when none can satisfy the preparation are the public 26.3 files
             // downloaded into Horizon's own folder.
             let (preparer, minecraft) = if download {
-                backend::preparer(
-                    &tag,
-                    &minecraft,
-                    backend::MinecraftFrom::Mojang,
-                    &|line| eprintln!("{line}"),
-                )?
+                backend::preparer(&tag, &minecraft, backend::MinecraftFrom::Mojang, &|line| {
+                    eprintln!("{line}")
+                })?
             } else {
                 backend::preparer_with_assets(
                     &tag,
@@ -1563,8 +1560,11 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
                 accounts.play_as(account::store(), who.clone())?;
             }
             let settings = backend::Settings::load();
-            let mut cmd =
-                backend::client_as(&instance.resolve_version(version.as_deref())?, who.as_ref(), settings.dev_offline)?;
+            let mut cmd = backend::client_as(
+                &instance.resolve_version(version.as_deref())?,
+                who.as_ref(),
+                settings.dev_offline,
+            )?;
             instances::apply(&mut cmd, &instance)?;
             if let Some(code) = join {
                 backend::join_friend(&mut cmd, &code)?;
@@ -3790,7 +3790,10 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<(), String> {
         }
         ModpackCmd::Play { pack, version } => {
             let settings = backend::Settings::load();
-            let mut cmd = backend::client(&backend::resolve_version(version.as_deref())?, settings.dev_offline)?;
+            let mut cmd = backend::client(
+                &backend::resolve_version(version.as_deref())?,
+                settings.dev_offline,
+            )?;
             modpacks::apply_profile(&mut cmd, &work(&pack)?)?;
             attached(cmd)?
         }

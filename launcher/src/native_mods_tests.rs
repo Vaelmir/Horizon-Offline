@@ -2041,9 +2041,15 @@ fn a_build_smart_app_control_blocked_says_how_to_build() {
 #[test]
 fn nightly_names_and_short_commits_are_recognized_without_github() {
     // A Nightly's last word is its commit; only a full one needs no lookup.
-    assert_eq!(nightly_revision("nightly-2026-11-13-9f42064"), Some("9f42064"));
+    assert_eq!(
+        nightly_revision("nightly-2026-11-13-9f42064"),
+        Some("9f42064")
+    );
     let full = "0123456789abcdef0123456789abcdef01234567";
-    assert_eq!(nightly_revision(&format!("nightly-2026-11-13-{full}")), Some(full));
+    assert_eq!(
+        nightly_revision(&format!("nightly-2026-11-13-{full}")),
+        Some(full)
+    );
     // A Nightly name that ends in a date word is no commit, and neither is a local version.
     assert_eq!(nightly_revision("nightly-2026-11-13"), None);
     assert!(is_short_revision("9f42064"));

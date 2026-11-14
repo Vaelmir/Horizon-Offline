@@ -149,7 +149,10 @@ fn fetch_all(
                             break;
                         }
                         if cancel.load(Relaxed) {
-                            failed.lock().unwrap().get_or_insert("Download cancelled".into());
+                            failed
+                                .lock()
+                                .unwrap()
+                                .get_or_insert("Download cancelled".into());
                             break;
                         }
                         let got = fetch_checked_to(&file.url, &file.sha1, file.size, &file.path);
@@ -193,8 +196,7 @@ pub fn resolve_version(version_id: &str, log: &dyn Fn(String)) -> Result<Version
     } else {
         log("Downloading Minecraft's version list from Mojang".into());
         let body = fetch_bytes(VERSION_MANIFEST)?;
-        let _ = fs::create_dir_all(cache.parent().unwrap())
-            .and_then(|_| fs::write(&cache, &body));
+        let _ = fs::create_dir_all(cache.parent().unwrap()).and_then(|_| fs::write(&cache, &body));
         String::from_utf8(body).map_err(|e| e.to_string())?
     };
     let json: serde_json::Value =
@@ -220,7 +222,9 @@ pub fn resolve_version(version_id: &str, log: &dyn Fn(String)) -> Result<Version
             });
         }
     }
-    Err(format!("Minecraft {version_id} is not in Mojang's version list"))
+    Err(format!(
+        "Minecraft {version_id} is not in Mojang's version list"
+    ))
 }
 
 /// Download and parse the version JSON for `version_id`, checking its sha1.
@@ -243,7 +247,9 @@ pub fn fetch_version_json(
             }
         }
     }
-    log(format!("Downloading the {version_id} version file from Mojang"));
+    log(format!(
+        "Downloading the {version_id} version file from Mojang"
+    ));
     let body = fetch_bytes(&manifest.url)?;
     let actual = sha1_hex(&body);
     if actual != manifest.sha1 {
@@ -358,11 +364,9 @@ fn asset_index_resource(
 }
 
 /// Every asset object referenced by the asset index, keyed by content hash.
-fn asset_objects(
-    _version_id: &str,
-    index_path: &Path,
-) -> Result<Vec<Resource>, String> {
-    let text = fs::read_to_string(index_path).map_err(|e| format!("{}: {e}", index_path.display()))?;
+fn asset_objects(_version_id: &str, index_path: &Path) -> Result<Vec<Resource>, String> {
+    let text =
+        fs::read_to_string(index_path).map_err(|e| format!("{}: {e}", index_path.display()))?;
     let index: serde_json::Value =
         serde_json::from_str(&text).map_err(|e| format!("{}: {e}", index_path.display()))?;
     let objects = index
@@ -493,10 +497,7 @@ pub fn download_resources(
             }
             got
         };
-        let objects: Vec<Resource> = objects
-            .into_iter()
-            .filter(|o| !already_valid(o))
-            .collect();
+        let objects: Vec<Resource> = objects.into_iter().filter(|o| !already_valid(o)).collect();
         let next = AtomicUsize::new(0);
         let done = AtomicUsize::new(0);
         let failed = Mutex::new(None);
@@ -510,7 +511,10 @@ pub fn download_resources(
                                 break;
                             }
                             if cancel.load(Relaxed) {
-                                failed.lock().unwrap().get_or_insert("Download cancelled".into());
+                                failed
+                                    .lock()
+                                    .unwrap()
+                                    .get_or_insert("Download cancelled".into());
                                 break;
                             }
                             let got = (|| {
@@ -573,7 +577,12 @@ pub fn check_resources(version_id: &str, log: &dyn Fn(String)) -> Result<Provisi
     }
 
     let index_res = asset_index_resource(version_id, &version_json)?;
-    check(&index_res.url, &index_res.sha1, index_res.size, &index_res.path);
+    check(
+        &index_res.url,
+        &index_res.sha1,
+        index_res.size,
+        &index_res.path,
+    );
 
     if index_res.path.is_file() {
         if let Ok(objects) = asset_objects(version_id, &index_res.path) {
@@ -664,14 +673,20 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let path = tmp.join("corrupt.txt");
         std::fs::write(&path, b"wrong content").unwrap();
-        let result = fetch_checked_to("http://example.com", "0000000000000000000000000000000000000000", None, &path);
+        let result = fetch_checked_to(
+            "http://example.com",
+            "0000000000000000000000000000000000000000",
+            None,
+            &path,
+        );
         assert!(result.is_err());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn version_resources_extracts_client_jar() {
-        let json: serde_json::Value = serde_json::from_str(r#"{
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{
             "downloads": {
                 "client": {
                     "url": "https://piston-data.mojang.com/v1/objects/abc/client.jar",
@@ -682,7 +697,9 @@ mod tests {
             "libraries": [],
             "logging": {"client": {"file": null}},
             "assetIndex": {"id": "34", "sha1": "idx", "size": 100, "url": "http://idx"}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let res = version_resources("26.3", &json, "windows").unwrap();
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].sha1, "abc123");
@@ -697,10 +714,13 @@ mod tests {
 
     #[test]
     fn allowed_with_os_rule_filters() {
-        let lib: serde_json::Value = serde_json::from_str(r#"{
+        let lib: serde_json::Value = serde_json::from_str(
+            r#"{
             "name": "test:lib:1.0",
             "rules": [{"action": "allow", "os": {"name": "osx"}}]
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         assert!(!allowed(&lib, "windows"));
         assert!(allowed(&lib, "osx"));
     }
@@ -722,7 +742,9 @@ mod tests {
         assert_eq!(objects.len(), 1);
         assert_eq!(objects[0].sha1, "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2");
         assert_eq!(objects[0].size, Some(100));
-        assert!(objects[0].path.ends_with("assets/objects/a1/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"));
+        assert!(objects[0]
+            .path
+            .ends_with("assets/objects/a1/a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -732,11 +754,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let index_path = tmp.join("34.json");
-        std::fs::write(&index_path, r#"{
+        std::fs::write(
+            &index_path,
+            r#"{
             "objects": {
                 "bad.txt": {"hash": "not-a-hash", "size": 100}
             }
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         let result = asset_objects("26.3", &index_path);
         assert!(result.is_err());
         let _ = std::fs::remove_dir_all(&tmp);
@@ -763,11 +789,19 @@ mod tests {
         std::fs::create_dir_all(&tmp).unwrap();
         let path = tmp.join("size.txt");
         std::fs::write(&path, b"hello").unwrap(); // 5 bytes
-        // Mojang lists 999 bytes but file is 5 bytes.
-        let result = fetch_checked_to("http://example.com", "0000000000000000000000000000000000000000", Some(999), &path);
+                                                  // Mojang lists 999 bytes but file is 5 bytes.
+        let result = fetch_checked_to(
+            "http://example.com",
+            "0000000000000000000000000000000000000000",
+            Some(999),
+            &path,
+        );
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("999"), "error should mention expected size: {err}");
+        assert!(
+            err.contains("999"),
+            "error should mention expected size: {err}"
+        );
         assert!(err.contains("5"), "error should mention actual size: {err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -780,7 +814,12 @@ mod tests {
         let path = tmp.join("sha1.txt");
         std::fs::write(&path, b"wrong content").unwrap();
         // File exists but SHA-1 doesn't match Mojang's listed hash.
-        let result = fetch_checked_to("http://example.com", "0000000000000000000000000000000000000000", None, &path);
+        let result = fetch_checked_to(
+            "http://example.com",
+            "0000000000000000000000000000000000000000",
+            None,
+            &path,
+        );
         assert!(result.is_err());
         let err = result.unwrap_err();
         assert!(err.contains("sha1"), "error should mention SHA-1: {err}");
@@ -801,22 +840,29 @@ mod tests {
 
     #[test]
     fn version_resources_requires_client_download() {
-        let json: serde_json::Value = serde_json::from_str(r#"{
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{
             "downloads": {},
             "libraries": [],
             "logging": {"client": {"file": null}},
             "assetIndex": {"id": "34", "sha1": "idx", "size": 100, "url": "http://idx"}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         // No client download means version_resources should fail.
         let result = version_resources("26.3", &json, "windows");
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("client"), "error should mention missing client download: {err}");
+        assert!(
+            err.contains("client"),
+            "error should mention missing client download: {err}"
+        );
     }
 
     #[test]
     fn version_resources_requires_asset_index() {
-        let json: serde_json::Value = serde_json::from_str(r#"{
+        let json: serde_json::Value = serde_json::from_str(
+            r#"{
             "downloads": {
                 "client": {
                     "url": "http://example.com/client.jar",
@@ -826,25 +872,29 @@ mod tests {
             },
             "libraries": [],
             "logging": {"client": {"file": null}}
-        }"#).unwrap();
+        }"#,
+        )
+        .unwrap();
         // asset_index_resource requires the assetIndex field.
         let result = asset_index_resource("26.3", &json);
         assert!(result.is_err());
         let err = result.unwrap_err();
-        assert!(err.contains("assetIndex"), "error should mention missing assetIndex: {err}");
+        assert!(
+            err.contains("assetIndex"),
+            "error should mention missing assetIndex: {err}"
+        );
     }
 }
 
-
-    #[test]
-    fn asset_index_id_cannot_escape_the_indexes_folder() {
-        let json = serde_json::json!({
-            "assetIndex": {
-                "id": "../../evil",
-                "sha1": "0000000000000000000000000000000000000000",
-                "size": 1,
-                "url": "https://example.com/evil.json"
-            }
-        });
-        assert!(asset_index_resource("26.3", &json).is_err());
-    }
+#[test]
+fn asset_index_id_cannot_escape_the_indexes_folder() {
+    let json = serde_json::json!({
+        "assetIndex": {
+            "id": "../../evil",
+            "sha1": "0000000000000000000000000000000000000000",
+            "size": 1,
+            "url": "https://example.com/evil.json"
+        }
+    });
+    assert!(asset_index_resource("26.3", &json).is_err());
+}
