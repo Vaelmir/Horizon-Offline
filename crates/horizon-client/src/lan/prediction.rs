@@ -429,7 +429,9 @@ impl Replay {
             Change::Sprinting(sprinting) => body.sprinting = sprinting,
             Change::Effects => body.status = server.status.clone(),
             // `sync` takes them every tick.
-            Change::Abilities => {}
+            // `sync` takes them every tick, but for the flight of a player that may fly, which the
+            // client takes as sent (ClientPacketListener.handlePlayerAbilities).
+            Change::Abilities => body.flying = server.flying,
         }
     }
 
@@ -626,8 +628,14 @@ fn keys(input: u8) -> Keys {
 /// What the server decides about the player, from its own copy (its attributes and effects come
 /// with the changes the server sent): the rest is the client's.
 fn sync(body: &mut PlayerMotion, server: &PlayerMotion) {
-    (body.may_fly, body.flying, body.flying_speed) =
-        (server.may_fly, server.flying, server.flying_speed);
+    // A player that may fly toggles its flight itself (LocalPlayer.aiStep: a double jump, and a
+    // landing that ends it) and tells the server with ServerboundPlayerAbilitiesPacket before the
+    // tick ends, so the server's flag already has the tick's own toggle: the replay plays it from the
+    // keys instead. What the server changes itself comes as abilities ([`Change::Abilities`]).
+    if !server.may_fly {
+        body.flying = server.flying;
+    }
+    (body.may_fly, body.flying_speed) = (server.may_fly, server.flying_speed);
     (body.invulnerable, body.spectator, body.sleeping) =
         (server.invulnerable, server.spectator, server.sleeping);
     body.glider = server.glider;
