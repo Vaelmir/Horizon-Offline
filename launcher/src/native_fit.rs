@@ -202,7 +202,7 @@ pub fn best<'a>(
         // Relax hard exclusion: newest usable version so horizon-mixins can
         // attempt application with backward-compatibility shims rather than
         // dropping the mod outright when nothing fits exactly.
-        .or_else(|| usable.iter().next())
+        .or_else(|| usable.first())
         .copied()
 }
 

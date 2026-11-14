@@ -608,7 +608,7 @@ pub fn check_resources(version_id: &str, log: &dyn Fn(String)) -> Result<Provisi
 /// Whether all required resources for `version_id` are present and valid:
 /// the installation can be used offline.
 pub fn is_ready(version_id: &str, log: &dyn Fn(String)) -> bool {
-    check_resources(version_id, log).map_or(false, |s| s.ready)
+    check_resources(version_id, log).is_ok_and(|s| s.ready)
 }
 
 #[cfg(test)]
