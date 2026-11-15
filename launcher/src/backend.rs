@@ -533,16 +533,13 @@ pub(crate) fn get(url: &str) -> Result<ureq::Response, String> {
         .ok()
         .filter(|t| !t.is_empty())
     {
-        if url.starts_with("https://api.github.com/")
-            || url.starts_with(CODEBERG_API)
-        {
+        if url.starts_with("https://api.github.com/") || url.starts_with(CODEBERG_API) {
             request = request.set("Authorization", &format!("Bearer {token}"));
         }
     }
     request.call().map_err(|e| match e {
         ureq::Error::Status(code, r)
-            if (url.starts_with("https://api.github.com/")
-                || url.starts_with(CODEBERG_API))
+            if (url.starts_with("https://api.github.com/") || url.starts_with(CODEBERG_API))
                 && crate::github::rate_limited(code, |h| r.header(h).map(str::to_owned)) =>
         {
             "GitHub's rate limit was reached. Try again in a few minutes.".into()
