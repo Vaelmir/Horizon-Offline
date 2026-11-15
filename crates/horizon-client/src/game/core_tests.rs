@@ -625,5 +625,3 @@ fn stack_drop_requires_ctrl_even_with_sprint_latched() {
 #[path = "dragon_boss_bar_name_tests.rs"]
 mod dragon_boss_bar_name_tests;
 
-#[path = "end_gateway_exit_search_tests.rs"]
-mod end_gateway_exit_search_tests;

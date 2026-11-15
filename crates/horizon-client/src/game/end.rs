@@ -2003,3 +2003,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "end_gateway_exit_search_tests.rs"]
+mod end_gateway_exit_search_tests;
