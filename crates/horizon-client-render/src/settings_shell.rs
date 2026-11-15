@@ -288,7 +288,6 @@ pub(crate) fn page_tab(
         style::ring(batch, atlas, rect, style::WHITE);
     }
 }
-
 /// The search field, with its hint or clear button.
 pub(crate) fn search_field(
     search: &mut ui::EditBox,
@@ -310,9 +309,7 @@ pub(crate) fn search_field(
     let frame = [x, y, clear[0] - x, h];
     search.frame = Some(frame);
     search.draw(batch, atlas, None);
-    if ui::hovered(cursor, x, y, frame[2], h) {
-        crate::widgets::text_cursor(true, true);
-    }
+    crate::widgets::text_cursor(ui::hovered(cursor, x, y, frame[2], h), true);
     if search.value.is_empty() && !focused {
         let hint = Text::literal(search.message.clone());
         batch.text_styled(atlas, &hint, x + 5.0, search.y, style::MUTED, true);
@@ -504,12 +501,7 @@ pub(crate) fn row(batch: &mut HudBatch, atlas: &HudAtlas, cols: &Columns, y: f32
         let lit = [rect[0] + 2.0, y + 1.0, rect[2] - 4.0, style::ROW - 2.0];
         style::fill(batch, atlas, lit, style::HOVER);
     }
-    // AbstractSliderButton.handleCursor: a dragged slider resizes, buttons point.
-    if slider.is_some() {
-        crate::widgets::slider_cursor(hover, live, held);
-    } else {
-        crate::widgets::widget_cursor(hover, live);
-    }
+    crate::widgets::row_cursor(hover, live, held, slider.is_some());
     // The control socket's widget tree, the narrator and a controller's focus.
     let kind = match slider {
         Some(value) => crate::widgets::Kind::Slider {

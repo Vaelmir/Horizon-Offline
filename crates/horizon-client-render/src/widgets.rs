@@ -57,6 +57,15 @@ pub fn slider_cursor(hovered: bool, active: bool, dragging: bool) {
     }
 }
 
+/// A settings row's cursor: a slider's resize/point, or a button's hand.
+pub fn row_cursor(hovered: bool, active: bool, dragging: bool, slider: bool) {
+    if slider {
+        slider_cursor(hovered, active, dragging);
+    } else {
+        widget_cursor(hovered, active);
+    }
+}
+
 /// `EditBox.handleCursor`: a hovered text field shows the I-beam, or the
 /// forbidden sign when it takes no input.
 pub fn text_cursor(hovered: bool, editable: bool) {
