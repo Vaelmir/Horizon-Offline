@@ -869,8 +869,8 @@ mod tests {
         // Issue #16198: when squished vertically below 240 GUI pixels (e.g. h = 155),
         // pause buttons clamp to MIN_WINDOW_HEIGHT (240) so the first button stays at y = 68
         // and does not overlap the title drawn at y = 40.
-        let buttons_155 = pause_buttons(1476.0, 155.0, false, false, false, &[]);
-        let buttons_240 = pause_buttons(1476.0, 240.0, false, false, false, &[]);
+        let buttons_155 = pause_buttons(1476.0, 155.0, false, false, false, false);
+        let buttons_240 = pause_buttons(1476.0, 240.0, false, false, false, false);
         assert_eq!(buttons_155[0].1, buttons_240[0].1);
         assert!(buttons_155[0].1 >= 68.0);
     }
