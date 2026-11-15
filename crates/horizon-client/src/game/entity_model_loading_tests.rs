@@ -268,10 +268,7 @@ fn equipment_loads_from_every_namespace_and_reloads_with_a_server_pack() {
     assets.reload_equipment(&root.0);
     assert_eq!(
         assets.equipment["nexo:crimson_wyrm"]["humanoid"],
-        vec![(
-            "nexo:entity/equipment/humanoid/crimson_wyrm".into(),
-            None
-        )]
+        vec![("nexo:entity/equipment/humanoid/crimson_wyrm".into(), None)]
     );
 }
 

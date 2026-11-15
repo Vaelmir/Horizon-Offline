@@ -516,14 +516,14 @@ impl<'a> Split<'a> {
                 continue;
             }
             // Opened without the focus: whoever types in the game's window keeps the keyboard.
-              let attributes =
-                  horizon_client::window::with_horizon_icon(Window::default_attributes())
-                      .with_active(false)
-                      .with_visible(window_shown(true, self.offscreen))
-                      .with_min_inner_size(winit::dpi::PhysicalSize::new(
-                          horizon_client::window::MIN_WINDOW_WIDTH,
-                          horizon_client::window::MIN_WINDOW_HEIGHT,
-                      ));
+            let attributes =
+                horizon_client::window::with_horizon_icon(Window::default_attributes())
+                    .with_active(false)
+                    .with_visible(window_shown(true, self.offscreen))
+                    .with_min_inner_size(winit::dpi::PhysicalSize::new(
+                        horizon_client::window::MIN_WINDOW_WIDTH,
+                        horizon_client::window::MIN_WINDOW_HEIGHT,
+                    ));
             // A monitor's window covers it, borderless. On macOS not the system's fullscreen, a
             // Space of its own that hides the other windows as it slides in.
             let placement = self.placement(*key).cloned();
