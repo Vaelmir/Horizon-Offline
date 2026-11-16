@@ -2459,6 +2459,11 @@ pub fn download_assets(
     crate::assets::download_resources(crate::assets::MINECRAFT_VERSION, 8, cancel, log).map(|_| ())
 }
 
+/// Horizon's own Minecraft folder, the one [`download_assets`] fills.
+pub fn assets_minecraft_dir() -> PathBuf {
+    crate::assets::minecraft_dir()
+}
+
 pub fn preparer(
     tag: &str,
     minecraft: &Path,

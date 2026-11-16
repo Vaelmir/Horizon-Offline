@@ -1450,7 +1450,11 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
             version,
         } => {
             let tag = backend::resolve_version(version.as_deref())?;
-            let minecraft = backend::minecraft_dir(minecraft)?;
+            backend::download_assets(&horizon_launcher::mojang::CANCEL, &|line| {
+                eprintln!("{line}")
+            })?;
+            let minecraft = backend::minecraft_dir(minecraft)
+                .unwrap_or_else(|_| backend::assets_minecraft_dir());
             let from = if download {
                 backend::MinecraftFrom::Mojang
             } else {
