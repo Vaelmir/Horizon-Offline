@@ -5,9 +5,12 @@ use super::*;
 impl Launcher {
     /// The chip's two lines: the name that plays, and how.
     pub(super) fn who_plays(&self) -> (String, &'static str) {
+        if let Some(name) = &self.accounts.offline_selected {
+            return (name.clone(), tr("Offline"));
+        }
         match self.accounts.selected() {
             Some(a) => (a.name.clone(), tr("Microsoft account")),
-            None => (String::new(), tr("Sign in with Microsoft")),
+            None => (self.settings.offline_name.clone(), tr("Offline")),
         }
     }
 

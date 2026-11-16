@@ -324,6 +324,12 @@ impl Options {
                             }
                             "--server" | "--quickPlayMultiplayer" => o.server = Some(value),
                             "--name" => o.player_name = Some(value),
+                            // Vanilla's account arguments: the name is the one that plays; the
+                            // offline UUID is derived from it (OfflinePlayer:<name>), and the
+                            // token/user type are only meaningful to an online session.
+                            "--username" => o.player_name = Some(value),
+                            "--uuid" | "--accessToken" | "--userType" | "--xuid" | "--clientId" => {
+                            }
                             "--session-file" => o.session_file = Some(value),
                             "--control-socket" => o.control = Some(value.into()),
                             "--transfers" => {

@@ -637,96 +637,42 @@ impl Launcher {
                     .on_scroll(|_, _, cx| cx.stop_propagation())
             }));
 
+        // The active player, as a quiet badge: offline names are managed in Settings.
         let (name, how) = self.who_plays();
-        let face = self.accounts.selected().map(|a| a.uuid.clone());
-        let open = self.account_menu;
-        let chip =
-            div()
-                .id("account")
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .h(px(44.))
-                .pl(px(8.))
-                .pr(px(12.))
-                .rounded(px(radius::ROW))
-                .bg(white(if open { fill::ACTIVE } else { fill::ROW_HOVER }))
-                .when(!open, |d| d.hover(|s| s.bg(white(0.09))))
-                .cursor_pointer()
-                .child(
-                    div().size(px(26.)).rounded(px(7.)).overflow_hidden().child(
-                        self.profile_heads
-                            .draw(face.as_deref(), 26., self.scale, &t),
-                    ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .max_w(px(if compact { 100. } else { 150. }))
-                        .child(
-                            ui::text(14., FontWeight::SEMIBOLD, ink::FULL)
-                                .line_height(px(17.))
-                                .truncate()
-                                .child(name),
-                        )
-                        .children((!compact).then(|| {
-                            ui::text(12., FontWeight::NORMAL, ink::QUIET)
-                                .line_height(px(15.))
-                                .child(how)
-                        })),
-                )
-                .child(
-                    ui::icon("arrow-down-01", 16., white(ink::FAINT))
-                        .ml(px(4.))
-                        .with_transformation(gpui::Transformation::rotate(gpui::radians(
-                            if open { std::f32::consts::PI } else { 0. },
-                        ))),
-                )
-                .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                    if this.closed_by_this_press(event) {
-                        return;
-                    }
-                    this.account_menu = !this.account_menu;
-                    if this.account_menu {
-                        this.accounts = Accounts::load();
-                        this.load_profile_heads();
-                    }
-                    cx.notify();
-                }));
-        let account = div()
-            .relative()
-            .child(keyboard(chip, &t))
-            .children(self.glass_account_menu(cx));
-
-        // Signing in with Microsoft, while nobody is: the mockup's button.
-        let sign_in = self.accounts.selected().is_none().then(|| {
-            keyboard(
+        let account_badge = div()
+            .id("account-badge")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .h(px(44.))
+            .pl(px(8.))
+            .pr(px(12.))
+            .rounded(px(radius::ROW))
+            .bg(white(fill::ROW_HOVER))
+            .child(
                 div()
-                    .id("topbar-sign-in")
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .h(px(44.))
-                    .px(px(16.))
-                    .rounded(px(radius::ROW))
-                    .bg(white(fill::BUTTON))
-                    .hover(|s| s.bg(white(fill::BUTTON_HOVER)))
-                    .cursor_pointer()
-                    .child(microsoft::logo(16.))
-                    .child(
-                        ui::text(14., FontWeight::MEDIUM, ink::FULL)
-                            .child(tr("Sign in with Microsoft")),
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.start_sign_in();
-                        cx.notify();
-                    })),
-                &t,
+                    .size(px(26.))
+                    .rounded(px(7.))
+                    .overflow_hidden()
+                    .child(self.profile_heads.draw(None, 26., self.scale, &t)),
             )
-        });
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .max_w(px(if compact { 100. } else { 150. }))
+                    .child(
+                        ui::text(14., FontWeight::SEMIBOLD, ink::FULL)
+                            .line_height(px(17.))
+                            .truncate()
+                            .child(name),
+                    )
+                    .children((!compact).then(|| {
+                        ui::text(12., FontWeight::NORMAL, ink::QUIET)
+                            .line_height(px(15.))
+                            .child(how)
+                    })),
+            );
         let settings = ui::icon_button(
             "nav-Settings",
             "sliders-horizontal",
@@ -782,8 +728,7 @@ impl Launcher {
                     .items_center()
                     .gap(px(6.))
                     .children(build_log)
-                    .child(account)
-                    .children(sign_in)
+                    .child(account_badge)
                     .child(settings),
             )
     }

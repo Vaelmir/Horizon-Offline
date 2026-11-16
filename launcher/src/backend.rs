@@ -3241,12 +3241,25 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     complete_assets(tag);
     crate::browser::horizon::before_play(&game_home());
     let mut cmd = client_command(tag);
+    let offline_name = offline
+        .clone()
+        .or_else(|| settings.dev_offline.then(|| settings.offline_name.clone()));
     if let Some(file) = session.file {
         cmd.arg("--session-file").arg(file);
-    } else if let Some(name) = &offline {
-        cmd.arg("--name").arg(name);
-    } else if settings.dev_offline {
-        cmd.arg("--name").arg(&settings.offline_name);
+    } else if let Some(name) = &offline_name {
+        // The game reads `--name`; the vanilla-shaped arguments also let other launch paths
+        // and logs see the same offline identity.
+        let uuid = horizon_protocol::crypto::offline_uuid(name);
+        cmd.arg("--name")
+            .arg(name)
+            .arg("--username")
+            .arg(name)
+            .arg("--uuid")
+            .arg(horizon_protocol::crypto::uuid_string(uuid))
+            .arg("--accessToken")
+            .arg("0")
+            .arg("--userType")
+            .arg("legacy");
     }
     cmd.envs(session.env);
     if let Some(e) = session.offline {
