@@ -1771,6 +1771,10 @@ impl Launcher {
             let log = |line| {
                 let _ = tx.send(Msg::Line(Job::Prepare, line));
             };
+            if let Err(e) = backend::download_assets(&horizon_launcher::mojang::CANCEL, &log) {
+                let _ = tx.send(Msg::Exit(Job::Prepare, Err(e)));
+                return;
+            }
             let result = backend::preparer(&tag, &minecraft, from, &log)
                 .inspect(|(_, minecraft)| backend::sounds(&tag, minecraft, &log))
                 .map(|(p, _)| {
