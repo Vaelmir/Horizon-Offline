@@ -3205,19 +3205,34 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     }
     play_step("reading the sign-in");
     let settings = Settings::load();
+    let offline = if who.is_none() {
+        account::Accounts::load().offline_selected
+    } else {
+        None
+    };
     let hint = |refused: String| format!("{refused} {}", crate::i18n::tr(SIGN_IN_HINT));
-    let session = match who {
-        None => account::session_for_game(&game_home(), settings.dev_offline).map_err(|refused| {
-            // A keyring that didn't answer isn't a missing sign-in (#12179).
-            match refused.keyring {
-                Some(why) => why,
-                None => hint(refused.to_string()),
-            }
-        }),
-        Some(who) => {
-            account::session_for_game_as(&game_home(), who, settings.dev_offline).map_err(hint)
+    let session = if offline.is_some() {
+        account::GameSession {
+            file: None,
+            offline: None,
+            env: Vec::new(),
         }
-    }?;
+    } else {
+        match who {
+            None => {
+                account::session_for_game(&game_home(), settings.dev_offline).map_err(|refused| {
+                    // A keyring that didn't answer isn't a missing sign-in (#12179).
+                    match refused.keyring {
+                        Some(why) => why,
+                        None => hint(refused.to_string()),
+                    }
+                })
+            }
+            Some(who) => {
+                account::session_for_game_as(&game_home(), who, settings.dev_offline).map_err(hint)
+            }
+        }?
+    };
     if let Err(e) = need_prepared(tag) {
         account::discard_unread_sessions();
         return Err(e);
@@ -3228,6 +3243,8 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     let mut cmd = client_command(tag);
     if let Some(file) = session.file {
         cmd.arg("--session-file").arg(file);
+    } else if let Some(name) = &offline {
+        cmd.arg("--name").arg(name);
     } else if settings.dev_offline {
         cmd.arg("--name").arg(&settings.offline_name);
     }

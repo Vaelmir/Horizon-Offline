@@ -1744,11 +1744,12 @@ pub struct Accounts {
     pub accounts: Vec<Account>,
     /// The UUID of the account the game starts with; none: the first one.
     pub selected: Option<String>,
-    /// Offline names an older launcher kept (`offline`), read only so that the next save also
-    /// deletes their skins and capes (`skins/<name>.png`, `skins/<name>.cape.png`). Its
-    /// `offline_selected` and `looks` are dropped on read.
-    #[serde(default, rename = "offline", skip_serializing)]
-    old_offline: Vec<String>,
+    /// Offline names the player added; no Microsoft account, no owner check.
+    #[serde(default)]
+    pub offline: Vec<String>,
+    /// The offline name Play uses when set; it wins over a selected Microsoft account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_selected: Option<String>,
 }
 
 /// The secrets an account keeps in `store`, if it still has them there.
@@ -1789,16 +1790,6 @@ impl Accounts {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.to_string());
         }
-        // An older launcher's offline names: their skins and capes go too, missing files are fine.
-        if let Some(skins) = path.parent().map(|dir| dir.join("skins")) {
-            for name in &self.old_offline {
-                let key = name.to_ascii_lowercase();
-                for file in [format!("{key}.png"), format!("{key}.cape.png")] {
-                    let _ = std::fs::remove_file(skins.join(file));
-                }
-            }
-            let _ = std::fs::remove_dir(&skins);
-        }
         Ok(())
     }
     /// Saves what a launch renewed (names, skins) into `accounts.json` as it is now, under the
@@ -1825,6 +1816,36 @@ impl Accounts {
         }
         saved.save_to(path)
     }
+    /// Minecraft's offline name rules: 1 to 16 letters, digits or underscores.
+    pub fn valid_offline_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 16
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+
+    /// Adds an offline name (or selects it when it exists) and makes it the player.
+    pub fn play_as_offline(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if !Self::valid_offline_name(name) {
+            return Err("Say an offline name of 1 to 16 letters, digits or _.".into());
+        }
+        if !self.offline.iter().any(|n| n == name) {
+            self.offline.push(name.to_string());
+        }
+        self.offline_selected = Some(name.to_string());
+        self.selected = None;
+        self.save()
+    }
+
+    /// Forgets an offline name, and clears it when it was the player.
+    pub fn remove_offline(&mut self, name: &str) {
+        self.offline.retain(|n| n != name);
+        if self.offline_selected.as_deref() == Some(name) {
+            self.offline_selected = None;
+        }
+        let _ = self.save();
+    }
+
     pub fn selected(&self) -> Option<&Account> {
         let uuid = self.selected.as_ref()?;
         self.accounts.iter().find(|a| &a.uuid == uuid)
