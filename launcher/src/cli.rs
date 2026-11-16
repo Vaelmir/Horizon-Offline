@@ -110,6 +110,7 @@ enum AccountCmd {
     List,
     /// Sign in with a Microsoft account in your browser (device code). Play needs one that owns
     /// Minecraft: Java Edition
+    #[command(hide = true)]
     SignIn {
         /// Sign this account (name or UUID) in again: another Microsoft account is refused and
         /// who plays stays the same
@@ -117,11 +118,14 @@ enum AccountCmd {
         target: Option<String>,
     },
     /// Renew an account's session now, even when its access token is still fresh
+    #[command(hide = true)]
     Refresh { who: String },
     /// Renew an account's session for a game already running: prints the read-once session file
     /// it hands over (`--json`: {"session_file"} or {"authentication"} when it can't)
+    #[command(hide = true)]
     Session { who: String },
     /// Sign out: the account's tokens leave the keychain (and the secrets file, where it kept them)
+    #[command(hide = true)]
     SignOut {
         /// Its name or UUID
         who: String,
@@ -815,7 +819,7 @@ enum Cmd {
     Notes { tag: Option<String> },
     /// Show the Discord, sponsor and website links
     Links,
-    /// Microsoft accounts: list them (the default), sign in, sign out, or pick the one that plays
+    /// Accounts: list them (the default), pick the one that plays, or manage offline names
     Account {
         #[command(subcommand)]
         action: Option<AccountCmd>,
@@ -1933,8 +1937,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 }));
             } else if accounts.accounts.is_empty() {
                 println!(
-                    "No Microsoft account signed in. Play needs one that owns Minecraft: Java \
-                     Edition: horizon-launcher account sign-in"
+                    "No accounts. Add an offline name: horizon-launcher settings offline-name NAME"
                 );
             } else {
                 for a in &accounts.accounts {

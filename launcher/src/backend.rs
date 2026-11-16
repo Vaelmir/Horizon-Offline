@@ -3397,6 +3397,8 @@ pub fn launcher_update(releases: &[Release]) -> Option<Release> {
 fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
     releases
         .iter()
+        // Horizon Offline never replaces itself with the upstream gated launcher.
+        .filter(|r| r.tag.ends_with("-offline"))
         .find(|r| r.asset.is_some())
         .filter(|r| compare_versions(&r.tag, own).is_gt())
         .cloned()
