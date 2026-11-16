@@ -33,6 +33,12 @@ mod diagnostics;
 mod inject;
 mod inject_cache;
 mod isolate;
+mod source;
+
+use source::{
+    api_target, build_files, bundle_files, files, files_with_api, install_content,
+    installed_mods_into, mod_hash, source_digest,
+};
 
 pub use isolate::LeftOut;
 
@@ -386,21 +392,6 @@ fn save_record(target: Target, profile: Profile, platform: Option<&str>, record:
     }
 }
 
-/// The hash of a bundle's files.
-fn mod_hash(b: &Bundle) -> Result<String, String> {
-    let mut hash = Sha256::new();
-    for (name, path) in bundle_files(b)? {
-        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        hash.update(name.as_bytes());
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(&bytes);
-    }
-    Ok(hash.finalize()[..8]
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
-}
-
 /// What a cargo output line says about the compile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Cargo {
@@ -613,35 +604,7 @@ pub const INSTALLED: &str = "horizon-native-mods";
 /// Each `.hnmod` is checked again as the registry checks it (Rust and TOML under
 /// `mixins/<id>/`, plus files under its `data/`, nothing run).
 pub fn installed_mods(home: &Path) -> Result<PathBuf, String> {
-    let out = root().join("installed.incoming");
-    let _ = fs::remove_dir_all(&out);
-    let mut paths: Vec<PathBuf> = fs::read_dir(home.join(INSTALLED))
-        .map(|dir| dir.flatten().map(|e| e.path()).collect())
-        .unwrap_or_default();
-    paths.retain(|p| p.extension().is_some_and(|e| e == "hnmod"));
-    paths.sort();
-    let mut count = 0;
-    for path in paths {
-        let bundle = horizon_mods::index::native::Bundle::read(&path)
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        if !crate::browser::java::is_enabled(home, &bundle.manifest.id) {
-            continue;
-        }
-        let dir = out.join(&bundle.manifest.id);
-        for (name, bytes) in &bundle.files {
-            let to = dir.join(name);
-            fs::create_dir_all(to.parent().unwrap_or(&dir)).map_err(|e| e.to_string())?;
-            fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))?;
-        }
-        count += 1;
-    }
-    if count == 0 {
-        return Err(format!(
-            "No native mod is turned on in {}: install one from the Mods page first.",
-            home.join(INSTALLED).display()
-        ));
-    }
-    Ok(out)
+    installed_mods_into(home, &root().join("installed.incoming"))
 }
 
 /// A mixin bundle: a folder with a `horizon-mixin.toml`, and the revisions it pins.
@@ -1165,7 +1128,7 @@ fn hooks_in(source: &str) -> Option<u32> {
 pub(crate) fn hooks_at(revision: &str) -> Option<u32> {
     let url = format!(
         "https://raw.githubusercontent.com/{}/{revision}/{HOOKS_FILE}",
-        "horizon-rust/horizon"
+        backend::REPO
     );
     let text = backend::get(&url).ok()?.into_string().ok()?;
     hooks_in(&text)
@@ -1189,7 +1152,7 @@ fn catalog_in(text: &str) -> Option<HookCatalog> {
 fn catalog_at(revision: &str) -> Option<HookCatalog> {
     let url = format!(
         "https://raw.githubusercontent.com/{}/{revision}/{CATALOG}",
-        "horizon-rust/horizon"
+        backend::REPO
     );
     let text = backend::get(&url).ok()?.into_string().ok()?;
     catalog_in(&text)
@@ -1303,52 +1266,22 @@ fn profile_of(source: &Path, chosen: Profile) -> Profile {
 }
 
 /// The Horizon commit `version` (an installed release or Nightly) was built from, from GitHub.
-/// A Nightly ends in its commit (`nightly-2026-10-28-0c02067`): that is used as is when it is a
-/// full commit, and looked up when it is a short one. A local version (`26.3`) has no GitHub
-/// commit and no tag to look up, so it is refused without asking GitHub.
 pub fn revision_of(version: &str) -> Result<String, String> {
     let reference = match version.strip_prefix("nightly-") {
         // nightly-2026-10-28-0c02067: the commit is its last word.
-        Some(_) => nightly_revision(version)
-            .ok_or_else(|| format!("{version} has no Horizon commit in its name."))?,
+        Some(rest) => rest.rsplit('-').next().unwrap_or(rest),
         None => version,
     };
-    if is_revision(reference) {
-        return Ok(reference.to_owned());
-    }
-    // A release tag (v2026.10.13) and a short commit can be looked up; a local version's
-    // name is neither, and GitHub would only answer 404.
-    let lookup = is_short_revision(reference)
-        || (reference.starts_with('v')
-            && reference
-                .get(1..)
-                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit())));
-    if !lookup {
-        return Err(format!(
-            "{version} is not a Horizon commit and has no GitHub tag to look up. Install a Nightly or release, or ship the matching source beside the launcher."
-        ));
-    }
-    let url = format!("https://api.github.com/repos/horizon-rust/horizon/commits/{reference}");
+    let url = format!(
+        "https://api.github.com/repos/{}/commits/{reference}",
+        backend::REPO
+    );
     let commit = crate::github::json(&url)?;
     commit["sha"]
         .as_str()
         .filter(|s| is_revision(s))
         .map(str::to_owned)
         .ok_or_else(|| format!("GitHub doesn't know the commit of {version}."))
-}
-
-/// The commit at the end of a Nightly's name, when that word is a commit's short or full form.
-fn nightly_revision(version: &str) -> Option<&str> {
-    let rest = version.strip_prefix("nightly-")?;
-    let commit = rest.rsplit('-').next().unwrap_or(rest);
-    (is_revision(commit) || is_short_revision(commit)).then_some(commit)
-}
-
-/// Whether `text` is a commit's short form: 7 to 39 lowercase hex digits.
-fn is_short_revision(text: &str) -> bool {
-    text.len() >= 7
-        && text.len() < 40
-        && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 /// What a native build was made from: its `native-mods.json`.
@@ -1475,59 +1408,6 @@ pub fn newer_than(base: &str, installed: &[String]) -> Option<String> {
         .cloned()
 }
 
-/// Every file under `dir`, by its path relative to `dir` (with `/`), sorted. A symlink is refused:
-/// horizon-mixins refuses them too.
-fn files(dir: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    files_with_api(dir, None)
-}
-
-/// Bundle files omit only the API package's Cargo build output.
-fn bundle_files(bundle: &Bundle) -> Result<Vec<(String, PathBuf)>, String> {
-    files_with_api(&bundle.dir, bundle.api.as_deref())
-}
-
-/// The API package's target folder in a canonical bundle root.
-fn api_target(root: &Path, api: Option<&str>) -> Result<Option<PathBuf>, String> {
-    api.map(|path| root.join(path).canonicalize().map(|p| p.join("target")))
-        .transpose()
-        .map_err(|e| e.to_string())
-}
-
-fn files_with_api(dir: &Path, api: Option<&str>) -> Result<Vec<(String, PathBuf)>, String> {
-    fn walk(
-        root: &Path,
-        dir: &Path,
-        skip: Option<&Path>,
-        out: &mut Vec<(String, PathBuf)>,
-    ) -> Result<(), String> {
-        for entry in fs::read_dir(dir).map_err(|e| e.to_string())?.flatten() {
-            let (path, kind) = (entry.path(), entry.file_type().map_err(|e| e.to_string())?);
-            if kind.is_symlink() {
-                return Err(format!(
-                    "{} is a link: copy the file instead.",
-                    path.display()
-                ));
-            } else if kind.is_dir() {
-                if Some(path.as_path()) != skip {
-                    walk(root, &path, skip, out)?;
-                }
-            } else {
-                let relative = path.strip_prefix(root).unwrap_or(&path);
-                out.push((relative.to_string_lossy().replace('\\', "/"), path));
-            }
-        }
-        Ok(())
-    }
-    let root = dir
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", dir.display()))?;
-    let skip = api_target(&root, api)?;
-    let mut out = Vec::new();
-    walk(&root, &root, skip.as_deref(), &mut out)?;
-    out.sort();
-    Ok(out)
-}
-
 /// The installed version `bundles` built on Horizon `revision` with horizon-mixins `mixins`
 /// become: `native-<7 digits of the revision>-<12 hex digits>`. The two targets' keys never mix:
 /// a server build salts its hash, so it is another version than the client build of the same
@@ -1560,7 +1440,7 @@ pub fn version_for(
     for b in bundles {
         hash.update(b.id.as_bytes());
         hash.update([0]);
-        for (name, path) in bundle_files(b)? {
+        for (name, path) in build_files(b)? {
             let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
             hash.update(name.as_bytes());
             hash.update((bytes.len() as u64).to_le_bytes());
@@ -1584,33 +1464,6 @@ pub fn digest<'a>(files: impl Iterator<Item = (&'a str, &'a [u8])>) -> String {
         hash.update(bytes);
     }
     hash.finalize().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The digest of a bundle's files as the Mods page reads it (`native_status::enabled`): an
-/// unpacked `.hnmod`'s whole folder, its `horizon-native.json` included, else the bundle's own
-/// folder. A build records it, so a build of the mods turned on reads as up to date.
-fn source_digest(bundle: &Bundle) -> Option<String> {
-    let root = bundle
-        .dir
-        .parent()
-        .and_then(Path::parent)
-        .filter(|root| {
-            root.join(NATIVE_MANIFEST).is_file()
-                && bundle.dir == root.join("mixins").join(&bundle.id)
-        })
-        .unwrap_or(&bundle.dir);
-    // An installed .hnmod keeps its archive digest for the Mods page.
-    let paths = if root == bundle.dir {
-        bundle_files(bundle)
-    } else {
-        files(root)
-    };
-    let read: Vec<_> = paths
-        .ok()?
-        .into_iter()
-        .map(|(name, path)| Some((name, fs::read(path).ok()?)))
-        .collect::<Option<_>>()?;
-    Some(digest(read.iter().map(|(n, b)| (n.as_str(), b.as_slice()))))
 }
 
 /// Where a build is.
@@ -1953,7 +1806,7 @@ fn compile(
     if has_mods_feature(stage) {
         cmd.args(["--features", FEATURES]);
     }
-    cmd.args(["-p", package, "--bin", "horizon-client"]);
+    cmd.args(["-p", package, "--bin", api::executable(package)]);
     cmd
 }
 
@@ -2068,92 +1921,22 @@ fn post_build_programs(
 /// `.horizon-revision` (bundles pin it). A Nightly's commit stays downloadable after the Nightly
 /// is gone: its `nightly-source/…` tag keeps it (docs/release-flow.md). Links are left out:
 /// horizon-mixins refuses them, and none is needed to build.
-///
-/// A Nightly's name and a short commit are resolved to the full commit first. When there is no
-/// commit to fetch (a local version) or GitHub can't be reached, a Horizon source tree shipped
-/// beside the launcher is used instead; with neither, the error says what is missing. No path
-/// ever returns an empty folder.
 fn source(revision: &str) -> Result<PathBuf, String> {
-    // A cached unpack keeps the commit in `.horizon-revision`; only that counts as source.
-    let cached = |revision: &str| {
-        let dir = root().join("source").join(revision);
-        dir.join(".horizon-revision").is_file().then_some(dir)
-    };
-    if let Some(dir) = cached(revision) {
+    let dir = root().join("source").join(revision);
+    if dir.join(".horizon-revision").is_file() {
         return Ok(dir);
     }
-    let commit = if is_revision(revision) {
-        Some(revision.to_owned())
-    } else {
-        revision_of(revision).ok()
-    };
-    let mut failure = None;
-    if let Some(commit) = commit.as_deref() {
-        if let Some(dir) = cached(commit) {
-            return Ok(dir);
-        }
-        let archive = format!("https://github.com/horizon-rust/horizon/archive/{commit}.tar.gz");
-        let partial = root().join("source").join(format!(".{commit}.partial"));
-        match unpack_archive(&archive, &partial, u64::MAX).and_then(|top| {
-            fs::write(top.join(".horizon-revision"), commit).map_err(|e| e.to_string())?;
-            let dir = root().join("source").join(commit);
-            let _ = fs::remove_dir_all(&dir);
-            fs::rename(&top, &dir).map_err(|e| e.to_string())?;
-            let _ = fs::remove_dir_all(&partial);
-            Ok(dir)
-        }) {
-            Ok(dir) => return Ok(dir),
-            // Offline, or GitHub is gone: a source tree shipped beside the launcher builds
-            // the same code. Without one, the download's error is the failure.
-            Err(e) => failure = Some(e),
-        }
-    }
-    if let Some(local) = local_source() {
-        // A pinned commit must not compile an unrelated tree: the marker has to name the
-        // commit the build will record. A local version (no commit) can use any shipped tree.
-        let matches = commit
-            .as_deref()
-            .is_none_or(|commit| local_source_revision().as_deref() == Some(commit));
-        if matches {
-            return Ok(local);
-        }
-    }
-    Err(failure.unwrap_or_else(|| {
-        format!(
-            "{revision} is not a Horizon commit GitHub knows, and no Horizon source tree is beside the launcher. Install a Nightly or release, or ship the matching source."
-        )
-    }))
-}
-
-/// The commit of the Horizon source tree shipped beside the launcher, when it records one in
-/// `.horizon-revision` (the same marker an unpacked archive carries).
-fn local_source_revision() -> Option<String> {
-    let text = fs::read_to_string(local_source()?.join(".horizon-revision")).ok()?;
-    let revision = text.trim();
-    is_revision(revision).then(|| revision.to_owned())
-}
-
-/// A Horizon source tree shipped beside the launcher, or `HORIZON_NATIVE_SOURCE`'s. Its root has
-/// the workspace `Cargo.toml` and the game crate's sources, so a data folder that merely sits
-/// next to the launcher is never taken for one.
-fn local_source() -> Option<PathBuf> {
-    let is_tree = |dir: &Path| {
-        dir.join("Cargo.toml").is_file()
-            && dir.join("crates/horizon-client/Cargo.toml").is_file()
-            && dir.join(HOOKS_FILE).is_file()
-    };
-    if let Some(dir) = std::env::var_os("HORIZON_NATIVE_SOURCE").filter(|d| !d.is_empty()) {
-        let dir = PathBuf::from(dir);
-        if is_tree(&dir) {
-            return Some(dir);
-        }
-    }
-    let exe = std::env::current_exe().ok()?;
-    exe.ancestors()
-        .skip(1)
-        .take(4)
-        .find(|dir| is_tree(dir))
-        .map(Path::to_path_buf)
+    let archive = format!(
+        "https://codeload.github.com/{}/tar.gz/{revision}",
+        backend::REPO
+    );
+    let partial = root().join("source").join(format!(".{revision}.partial"));
+    let top = unpack_archive(&archive, &partial, u64::MAX)?;
+    fs::write(top.join(".horizon-revision"), revision).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&dir);
+    fs::rename(&top, &dir).map_err(|e| e.to_string())?;
+    let _ = fs::remove_dir_all(&partial);
+    Ok(dir)
 }
 
 /// GitHub's archive (`.tar.gz`) at `url`, unpacked into the fresh folder `partial`: the archive's
@@ -2319,7 +2102,7 @@ impl From<Failed> for String {
 fn pipeline(
     base: &str,
     folder: &Path,
-    _anyway: bool,
+    anyway: bool,
     on_base: bool,
     profile: Profile,
     target: Target,
@@ -2407,33 +2190,37 @@ fn pipeline(
     // The commit of the release or Nightly the build starts from. A native build's own is that
     // of the version it started from when it recorded it; else, outside `on_base`, the commit it
     // compiled, so a rebuild stays on the Horizon it plays.
-    let base_revision = || {
-        let resolved = match &built_on {
-            Some(about) => match &about.base_horizon {
-                Some(r) => Ok(r.clone()),
-                None if !on_base && !about.off_its_nightly() => Ok(about.horizon.clone()),
-                None => revision_of(origin),
-            },
-            None => revision_of(base),
-        };
-        // A local version has no GitHub commit: the source shipped beside the launcher names
-        // the commit it is, when it records one.
-        resolved.or_else(|error| local_source_revision().ok_or(error))
+    let base_revision = || match &built_on {
+        Some(about) => match &about.base_horizon {
+            Some(r) => Ok(r.clone()),
+            None if !on_base && !about.off_its_nightly() => Ok(about.horizon.clone()),
+            None => revision_of(origin),
+        },
+        None => revision_of(base),
     };
-    let date = |r: &str| committed("horizon-rust/horizon", r);
+    let date = |r: &str| committed(backend::REPO, r);
     let (pinned, mut pinned_by) = pinned_revision(&pins, on_base, base_revision, date)?;
     // Known without asking GitHub again unless a pin chose the commit.
     let base_horizon = match pinned_by.is_empty() {
         true => Some(pinned.clone()),
         false => base_revision().ok(),
     };
-    let game = || revision_of(origin).ok().or_else(local_source_revision);
+    let game = || revision_of(origin).ok();
     let revision = with_hooks(&mods, pinned.clone(), free, game, hooks_at, catalog_at)?;
     // Nothing to say when the pin is the base's own commit, or the hook points moved the build.
     if base_horizon.as_ref() == Some(&revision) || revision != pinned {
         pinned_by.clear();
     }
     let other = mismatch(&mods, &revision);
+    if let (Some(list), false) = (&other, anyway || on_base) {
+        return Err(format!("{MISMATCH}{list}.").into());
+    }
+    if let Some(list) = &other {
+        log_warning(&format!(
+            "Some mods were made for other Horizon versions ({list}). Building anyway on {}.",
+            &revision[..revision.len().min(7)]
+        ));
+    }
     for b in mods
         .iter()
         .filter(|b| b.hooks.is_some() || b.horizon.as_ref().is_some_and(|r| *r != revision))
@@ -2591,11 +2378,7 @@ fn pipeline(
                 target,
                 &target_dir,
                 compiled,
-                if has_api {
-                    api::PACKAGE
-                } else {
-                    "horizon-client"
-                },
+                api::game_package(&stage, target, has_api),
             ),
             "Compiling the game",
             |line| {
@@ -2637,6 +2420,8 @@ fn pipeline(
                 _ => Failed::Other(error),
             }
         })?;
+        let out = target_dir.join(compiled.cargo().0);
+        api::as_client(&stage, target, has_api, &out)?;
         if let Some(expected) = platform.machine {
             let executable = target_dir.join(compiled.cargo().0).join(backend::CLIENT);
             let actual = pe_machine(&executable).map_err(|error| {
@@ -2692,6 +2477,7 @@ fn pipeline(
             "left_out": left_out.iter().map(LeftOut::to_json).collect::<Vec<_>>(),
         });
         install(base, &version, target, &binary, &about, |dir| {
+            install_content(&mods, dir)?;
             for (step, program) in &post {
                 progress(Step::PostBuild(step.mod_id.clone()));
                 let cmd = crates::post_build(program, step, dir, &real.join("cache"), &stage)?;
@@ -3003,7 +2789,7 @@ fn copy_runtime(from: &Path, to: &Path) -> std::io::Result<()> {
         if entry.file_type()?.is_dir() {
             copy_runtime(&entry.path(), &destination)?;
         } else {
-            horizon_prepare::clone_or_copy(&entry.path(), &destination)?;
+            horizon_platform::prepare::clone_or_copy(&entry.path(), &destination)?;
             fs::set_permissions(&destination, entry.metadata()?.permissions())?;
         }
     }
@@ -3063,7 +2849,7 @@ pub(crate) fn copy_base(from: &Path, to: &Path, target: Target) -> Result<(), St
             backend::copy_dir(&entry.path(), &to)
         } else {
             // A clone is a new file: horizon-ctl and horizon-server keep their permissions.
-            horizon_prepare::clone_or_copy(&entry.path(), &to)
+            horizon_platform::prepare::clone_or_copy(&entry.path(), &to)
                 .and_then(|()| fs::set_permissions(&to, entry.metadata()?.permissions()))
         };
         copied.map_err(|e| format!("Could not copy {}: {e}", entry.path().display()))?;
@@ -3077,10 +2863,15 @@ pub(crate) fn copy_base(from: &Path, to: &Path, target: Target) -> Result<(), St
 /// data behind. A server build is the headless engine: it keeps neither the game's own binary
 /// nor any `horizon-engine` the base shipped, which would run unmodded beside its own.
 fn carried_over(name: &std::ffi::OsStr, target: Target) -> bool {
-    let mut own: Vec<String> = ["Horizon.app", "native-mods.json", "native-data"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
+    let mut own: Vec<String> = [
+        "Horizon.app",
+        "native-mods.json",
+        "native-data",
+        "native-content",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
     own.push(backend::CLIENT.to_string());
     own.push(".installed".to_string());
     if target == Target::Server {

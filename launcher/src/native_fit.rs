@@ -199,10 +199,6 @@ pub fn best<'a>(
                 .iter()
                 .find(|v| matches!(fits(v), Some(Fit::MovesTo { .. })))
         })
-        // Relax hard exclusion: newest usable version so horizon-mixins can
-        // attempt application with backward-compatibility shims rather than
-        // dropping the mod outright when nothing fits exactly.
-        .or_else(|| usable.first())
         .copied()
 }
 
@@ -213,38 +209,6 @@ pub fn pins(home: &Path) -> Vec<(String, String)> {
         .filter(|b| b.manifest.hooks.is_none())
         .map(|b| (b.manifest.id, b.manifest.horizon))
         .collect()
-}
-
-/// Compatibility-fit resolution: pick the newest version of `p` whose
-/// [`Fit`] is [`Fit::Fits`] on the Horizon played; if none fits exactly,
-/// pick the newest usable version whose [`Fit`] is [`Fit::MovesTo`] (so the
-/// build moves to its commit alone). If none of those either, relax the hard
-/// exclusion and return the newest usable version so horizon-mixins can
-/// attempt application with backward-compatibility shims rather than
-/// dropping the mod outright.
-pub fn best_fit_auto<'a>(
-    p: &'a index::Project,
-    plays: &Plays,
-    pins: &[(String, String)],
-    usable: impl Fn(&index::Version) -> bool,
-) -> Option<&'a index::Version> {
-    let fits = |v: &index::Version| fit(&p.id, v.hooks, pin_of(v), plays, pins, &v.broken_on);
-    let usable: Vec<&index::Version> = p.versions.iter().filter(|v| usable(v)).collect();
-
-    // 1. Newest that fits exactly on the Horizon played.
-    if let Some(v) = usable.iter().find(|v| fits(v) == Some(Fit::Fits)) {
-        return Some(*v);
-    }
-    // 2. Newest that moves the build to its own commit alone.
-    if let Some(v) = usable
-        .iter()
-        .find(|v| matches!(fits(v), Some(Fit::MovesTo { .. })))
-    {
-        return Some(*v);
-    }
-    // 3. Relax hard exclusion: newest usable version so the build can attempt
-    //    it with backward-compatibility shims instead of leaving it out.
-    usable.into_iter().next()
 }
 
 /// The line the registry browser shows for a native mod's version naming `hooks`, or pinning
@@ -425,12 +389,7 @@ mod tests {
             Some("1.0.0")
         );
         let none_fit = project(vec![version("1.2.0", Some(40), OTHER, &[])]);
-        // No version fits or moves the build alone, so the newest usable one is kept for the
-        // backward-compatibility shims instead of dropping the mod.
-        assert_eq!(
-            picked(&none_fit, &plays(Some(9)), &[]).as_deref(),
-            Some("1.2.0")
-        );
+        assert_eq!(picked(&none_fit, &plays(Some(9)), &[]), None);
     }
 
     #[test]

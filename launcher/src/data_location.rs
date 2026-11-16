@@ -35,23 +35,8 @@ pub fn bootstrap_path() -> Result<PathBuf> {
     {
         return pointer_path(Path::new(&path));
     }
-    // An existing platform pointer is an explicit choice: honor it before a portable default,
-    // so a player who relocated the data folder keeps it.
-    let platform =
-        dirs::config_dir().map(|p| p.join("horizon-launcher-location").join("location.json"));
-    if let Some(platform) = &platform {
-        if platform.is_file() {
-            return Ok(platform.clone());
-        }
-    }
-    // Use the launcher's own directory so it works out of the box
-    // wherever the user extracted the ZIP.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            return Ok(dir.join("horizon-launcher-location").join("location.json"));
-        }
-    }
-    platform
+    dirs::config_dir()
+        .map(|p| p.join("horizon-launcher-location").join("location.json"))
         .ok_or_else(|| "Cannot locate the platform configuration folder for location.json".into())
 }
 
@@ -469,7 +454,8 @@ fn checked_path(path: &Path) -> Result<PathBuf> {
         ));
     }
     let mut current = PathBuf::new();
-    for part in path.components() {
+    let last = path.components().count().saturating_sub(1);
+    for (i, part) in path.components().enumerate() {
         current.push(part);
         // A Windows drive/UNC prefix alone is not a filesystem root. Inspect it
         // only after RootDir completes it, including canonical verbatim paths.
@@ -478,7 +464,11 @@ fn checked_path(path: &Path) -> Result<PathBuf> {
         }
         match fs::symlink_metadata(&current) {
             Ok(meta) => {
-                reject_link(&current, &meta)?;
+                // Only the root itself may not be a link: the folders above it are never copied
+                // (a ~/.local/share linked to another disk, Fedora Atomic's /home).
+                if i == last {
+                    reject_link(&current, &meta)?;
+                }
                 current = fs::canonicalize(&current).map_err(|e| problem(&current, e))?;
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

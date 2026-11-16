@@ -67,6 +67,12 @@ impl ServerEntry {
     }
 }
 
+/// The lock held while `servers.dat` is read and written back.
+pub fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    SAVING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// ServerList.load: the shown entries; missing or unreadable files give an empty list.
 pub fn load(path: &Path) -> Vec<ServerEntry> {
     load_all(path).0

@@ -1,13 +1,13 @@
-//! The owner gate from the outside: the MCP server keeps it, while `horizon-launcher play`
-//! accepts an offline name without an account that owns Minecraft: Java Edition.
+//! The owner gate from the outside: with no account that owns Minecraft: Java Edition in the
+//! launcher, neither `horizon-launcher play` nor the MCP server's play starts the game.
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 const REFUSED: &str = "Sign in with a Microsoft account that owns Minecraft: Java Edition to play.";
 
-/// Fresh homes with one installed (not prepared) version and an offline name, as a player who
-/// played offline before the gate has.
+/// Fresh homes with one installed (not prepared) version and an offline name from an older
+/// launcher, as a player who played offline before the gate has.
 fn home(name: &str) -> PathBuf {
     let root =
         std::env::temp_dir().join(format!("horizon-owner-gate-{name}-{}", std::process::id()));
@@ -15,9 +15,6 @@ fn home(name: &str) -> PathBuf {
     let version = root.join("launcher/versions/v2026.10.27.01");
     std::fs::create_dir_all(&version).unwrap();
     std::fs::write(version.join(".installed"), "").unwrap();
-    // Not a real program: the launch must get past the account check and fail at spawn, so the
-    // test never leaves a game running.
-    std::fs::write(version.join("horizon-client.exe"), b"not a program").unwrap();
     std::fs::write(
         root.join("launcher/accounts.json"),
         r#"{"accounts":[],"selected":null,"offline":["Builder_1"],"offline_selected":"Builder_1"}"#,
@@ -47,16 +44,15 @@ fn text(out: &Output) -> String {
 }
 
 #[test]
-fn the_cli_plays_offline_without_an_owner() {
+fn the_cli_refuses_to_play_without_an_owner() {
     let root = home("cli");
     let out = launcher(&root, &["play"]).output().unwrap();
     let said = text(&out);
-    // The ungated launcher gets past the account check; the placeholder client cannot start.
-    // It must not bring back the Microsoft refusal.
     assert!(!out.status.success(), "{said}");
-    assert!(!said.contains(REFUSED), "{said}");
-    assert!(!said.contains("account sign-in"), "{said}");
-    // The offline name is still there.
+    assert!(said.contains(REFUSED), "{said}");
+    assert!(said.contains("horizon-launcher account sign-in"), "{said}");
+    // Nothing of the game ran, and a refusal doesn't rewrite the accounts.
+    assert!(!root.join("game/sessions").exists());
     let accounts = std::fs::read_to_string(root.join("launcher/accounts.json")).unwrap();
     assert!(accounts.contains("Builder_1"), "{accounts}");
     let _ = std::fs::remove_dir_all(&root);
@@ -88,7 +84,6 @@ fn the_mcp_server_refuses_to_play_without_an_owner() {
         .expect("a reply to play");
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     let said = reply["result"]["content"][0]["text"].as_str().unwrap();
-    assert!(said.contains("owns Minecraft"), "{said}");
-    assert!(said.contains("account sign-in"), "{said}");
+    assert!(said.contains(REFUSED), "{said}");
     let _ = std::fs::remove_dir_all(&root);
 }

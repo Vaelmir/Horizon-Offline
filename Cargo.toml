@@ -30,6 +30,8 @@ members = [
     "crates/horizon-telemetry",
     "crates/horizon-system",
     "crates/horizon-platform",
+    "crates/horizon-perf-format",
+    "crates/horizon-hooks",
     "crates/horizon-bench",
     "crates/horizon-friends",
     "crates/horizon-relay",

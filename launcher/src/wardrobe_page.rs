@@ -525,12 +525,9 @@ impl Launcher {
         .detach();
     }
 
-    /// The account the page is for: the selected one, if it signed in with Microsoft.
+    /// The account the page is for: the selected one.
     fn wardrobe_account(&self) -> Option<account::Account> {
-        match self.accounts.player() {
-            account::Player::Microsoft(_) => self.accounts.selected().cloned(),
-            _ => None,
-        }
+        self.accounts.selected().cloned()
     }
 
     /// A trip came back: keep what it learnt, say how it went.
@@ -961,6 +958,9 @@ impl Launcher {
                 )
             });
         let page = div().flex().flex_col().gap(px(24.)).child(header);
+        if signed_out {
+            return page.child(self.wardrobe_sign_in(cx));
+        }
         let viewer = self.wardrobe_dress(cx);
         let Some(w) = self.wardrobe.as_ref() else {
             return page;
@@ -1256,6 +1256,32 @@ impl Launcher {
                 cx.notify();
             },
         ))
+    }
+
+    /// No Microsoft account selected: the way to sign in (the Wardrobe's and the Shop's).
+    fn wardrobe_sign_in(&self, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let sign_in = button(
+            "wardrobe-sign-in",
+            "Sign in with Microsoft",
+            Kind::Primary,
+            &t,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.go(Page::Settings);
+            this.start_sign_in();
+            cx.notify();
+        }));
+        glass::plate(radius::PANEL)
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .p(px(24.))
+            .child(
+                ui::text(15., FontWeight::MEDIUM, ink::FULL).child(tr("Sign in to use cosmetics.")),
+            )
+            .child(sign_in)
     }
 
     /// Sets whether the pointer turns the view, for its hand.
