@@ -1934,12 +1934,22 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     })).collect::<Vec<_>>(),
                     "sign_in_configured": account::client_id().is_some(),
                     "owner": accounts.has_owner(account::store()),
+                    "offline": accounts.offline,
+                    "offline_selected": accounts.offline_selected,
                 }));
-            } else if accounts.accounts.is_empty() {
+            } else if accounts.accounts.is_empty() && accounts.offline.is_empty() {
                 println!(
                     "No accounts. Add an offline name: horizon-launcher settings offline-name NAME"
                 );
             } else {
+                for name in &accounts.offline {
+                    let mark = if accounts.offline_selected.as_deref() == Some(name.as_str()) {
+                        "*"
+                    } else {
+                        " "
+                    };
+                    println!("{mark} Offline {name}");
+                }
                 for a in &accounts.accounts {
                     let mark = if accounts.selected.as_ref() == Some(&a.uuid) {
                         "*"
