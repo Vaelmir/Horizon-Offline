@@ -3247,6 +3247,12 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     if let Some(file) = session.file {
         cmd.arg("--session-file").arg(file);
     } else if let Some(name) = &offline_name {
+        // Older game builds without `--username` still read the kept offline name; keep the
+        // selected account there too, so every client starts as it rather than Player#####.
+        let _ = fs::write(
+            game_home().join("horizon-player.txt"),
+            format!("name:{name}\n"),
+        );
         // The game reads `--name`; the vanilla-shaped arguments also let other launch paths
         // and logs see the same offline identity.
         let uuid = horizon_protocol::crypto::offline_uuid(name);
