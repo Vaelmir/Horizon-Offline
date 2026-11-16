@@ -3983,6 +3983,9 @@ pub(crate) fn already_in_place(installed: Option<&str>, tag: &str) -> bool {
 /// working; `restart` starts the new one. When the file there already is that release or
 /// a newer one (updated from the command line or another window), there is nothing to do.
 pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
+    if !release.tag.ends_with("-offline") {
+        return Err("Horizon Offline keeps itself: upstream launchers are not installed.".into());
+    }
     if let Some(staged) = stage_update(release, &progress)? {
         let work = update_work_dir();
         let placed = place_checked(&work, &staged, place_staged);
