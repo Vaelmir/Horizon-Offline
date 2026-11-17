@@ -695,12 +695,18 @@ fn the_game_plays_only_as_an_account_that_owns_it() {
     let store = MemoryStore::default();
     let (_, ep) = mock(|_| {});
     // No account: no game.
-    let refused = launch_for_game(&ep, Some("test-client"), &store, &mut Accounts::default());
+    let refused = launch_for_game(
+        &ep,
+        Some("test-client"),
+        &store,
+        &mut Accounts::default(),
+        false,
+    );
     assert_eq!(refused.unwrap_err(), NoOwner::default());
     // An owner, none selected: it plays, with its session.
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
     accounts.selected = None;
-    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts).unwrap();
+    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).unwrap();
     assert_eq!(pass.session.unwrap().0.name, "Notch");
     assert_eq!(accounts.selected.as_deref(), Some(UUID));
     // Another account plays: Notch owning the game doesn't let it play under a name of its own.
@@ -711,14 +717,15 @@ fn the_game_plays_only_as_an_account_that_owns_it() {
         cape: None,
     });
     accounts.play_as("other").unwrap();
-    let refused = launch_for_game(&ep, Some("test-client"), &store, &mut accounts).unwrap_err();
+    let refused =
+        launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).unwrap_err();
     assert!(refused
         .to_string()
         .starts_with("Alex is no longer signed in"));
     // The services say the account that plays doesn't own the game.
     let (_, ep) = mock(|m| m.owns_game = false);
     let mut accounts = signed_in(&store, &secrets("mc-token", true));
-    let refused = launch_for_game(&ep, Some("test-client"), &store, &mut accounts);
+    let refused = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false);
     assert_eq!(refused.unwrap_err(), NoOwner::default());
 }
 
@@ -744,7 +751,7 @@ fn files_from_launchers_with_offline_names_load_and_lose_them_on_save() {
     assert!(accounts.selected().is_none());
     // The account plays, and the save drops the names, their looks and their files.
     let (_, ep) = mock(|_| {});
-    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts).unwrap();
+    let pass = launch_for_game(&ep, Some("test-client"), &store, &mut accounts, false).unwrap();
     assert_eq!(pass.session.unwrap().0.uuid, UUID);
     accounts.save_to(&path).unwrap();
     let saved: serde_json::Value =
@@ -2439,13 +2446,28 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
     });
     // This launch plays as Alex: it is Alex who is told to sign in again (Notch owning the game
     // doesn't let Alex play), and Notch is still the one `account select` picked.
-    let refused = launch_as(&offline(), Some("test-client"), &store, &mut accounts, alex);
+    let refused = launch_as(
+        &offline(),
+        Some("test-client"),
+        &store,
+        &mut accounts,
+        alex,
+        false,
+    );
     assert!(refused
         .unwrap_err()
         .starts_with("Alex is no longer signed in"));
     assert_eq!(accounts.selected.as_deref(), Some(UUID));
     // Notch plays with the last answer while the services can't be reached.
-    let pass = launch_as(&offline(), Some("test-client"), &store, &mut accounts, UUID).unwrap();
+    let pass = launch_as(
+        &offline(),
+        Some("test-client"),
+        &store,
+        &mut accounts,
+        UUID,
+        false,
+    )
+    .unwrap();
     assert!(pass.session.is_none() && pass.offline.is_some());
     // An account that isn't in the launcher is refused, and changes nothing either.
     let gone = launch_as(
@@ -2454,6 +2476,7 @@ fn a_launch_as_another_account_leaves_the_selected_one() {
         &store,
         &mut accounts,
         "not-signed-in",
+        false,
     );
     assert_eq!(gone.unwrap_err(), "That account isn't signed in.");
     assert_eq!(accounts.selected.as_deref(), Some(UUID));

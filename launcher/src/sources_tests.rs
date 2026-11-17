@@ -605,3 +605,22 @@ fn each_system_has_its_launcher_folders() {
     assert!(got.contains(&"ATLauncher: C:/Users/r/AppData/Roaming/ATLauncher".into()));
     assert!(got.contains(&"Dawn Client: C:/Users/r/AppData/Roaming/.dawn".into()));
 }
+
+#[test]
+fn a_copied_tree_syncs_changed_files_and_keeps_identical_ones() {
+    let root = std::env::temp_dir().join(format!("horizon-sync-tree-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let source = root.join("source");
+    let target = root.join("target");
+    fs::create_dir_all(source.join("sub")).unwrap();
+    fs::write(source.join("a.txt"), "one").unwrap();
+    fs::write(source.join("sub/b.txt"), "two").unwrap();
+    sync_tree(&source, &target).unwrap();
+    assert_eq!(fs::read_to_string(target.join("a.txt")).unwrap(), "one");
+    assert_eq!(fs::read_to_string(target.join("sub/b.txt")).unwrap(), "two");
+    fs::write(source.join("a.txt"), "changed").unwrap();
+    sync_tree(&source, &target).unwrap();
+    assert_eq!(fs::read_to_string(target.join("a.txt")).unwrap(), "changed");
+    assert_eq!(fs::read_to_string(target.join("sub/b.txt")).unwrap(), "two");
+    let _ = fs::remove_dir_all(&root);
+}

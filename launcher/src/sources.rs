@@ -517,9 +517,15 @@ fn unlink(path: &Path) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `link` pointing at `target`, replacing an earlier one.
+/// `link` pointing at `target`, replacing an earlier one. A real folder left by the copy
+/// fallback is kept and synced in place: removing it would throw away a large asset tree.
 fn link(target: &Path, link: &Path) -> Result<(), String> {
-    unlink(link)?;
+    if fs::symlink_metadata(link).is_ok() {
+        let removed = fs::remove_file(link).or_else(|_| fs::remove_dir(link));
+        if removed.is_err() && !link.is_dir() {
+            return Err(format!("{}: cannot replace it", link.display()));
+        }
+    }
     make_link(target, link).map_err(|e| format!("{} → {}: {e}", link.display(), target.display()))
 }
 
@@ -563,10 +569,48 @@ pub(crate) fn junction(target: &Path, link: &Path) -> std::io::Result<()> {
         return Ok(());
     }
     let why = String::from_utf8_lossy(&out.stderr);
-    Err(std::io::Error::other(match why.trim() {
+    let why = match why.trim() {
         "" => "mklink /J failed".to_string(),
         why => format!("mklink /J failed: {why}"),
-    }))
+    };
+    // Junctions are NTFS-only: exFAT/FAT32 portable drives, some USB drives and virtual
+    // volumes refuse them. The linked folder then becomes a synced copy instead, which
+    // the Java launch reads exactly like the junction.
+    match sync_tree(target, link) {
+        Ok(()) => Ok(()),
+        Err(copy) => Err(std::io::Error::other(format!(
+            "{why}; copy fallback failed: {copy}"
+        ))),
+    }
+}
+
+/// Copies `source` to `target`, recursing into folders and skipping files already the same
+/// size and no older than the source. Used where a junction cannot be made.
+fn sync_tree(source: &Path, target: &Path) -> std::io::Result<()> {
+    fs::create_dir_all(target)?;
+    for entry in fs::read_dir(source)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let from = entry.path();
+        let to = target.join(entry.file_name());
+        if kind.is_dir() {
+            sync_tree(&from, &to)?;
+        } else if kind.is_file() {
+            let same = fs::metadata(&to).is_ok_and(|to_meta| {
+                fs::metadata(&from).is_ok_and(|from_meta| {
+                    to_meta.len() == from_meta.len()
+                        && match (from_meta.modified(), to_meta.modified()) {
+                            (Ok(from), Ok(to)) => to >= from,
+                            _ => false,
+                        }
+                })
+            });
+            if !same {
+                fs::copy(&from, &to)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
