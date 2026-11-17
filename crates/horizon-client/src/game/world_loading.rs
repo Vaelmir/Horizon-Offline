@@ -186,7 +186,11 @@ impl WorldRequest {
         // file, its `UUID` and level.dat's `singleplayer_uuid`. Its entities follow as
         // their chunks load (`owner_migration`, `entity_nbt::migrate_player_uuid`).
         let owner_migration = owner.and_then(|(player, account)| {
-            let old = horizon_protocol::crypto::offline_uuid(&player);
+            // The world's stored owner, not the name we were given: a world made under an
+            // older offline name migrates to the selected one at open.
+            let old = level
+                .player_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)?;
             (old != account).then(|| {
                 if created {
                     // `IntegratedServer.initServer` saves with the profile before the first
@@ -197,7 +201,7 @@ impl WorldRequest {
                 ) {
                     log::info!(
                         "Horizon: \"{folder}\" was made under the offline profile; \
-                         its owner moved to the account's UUID"
+                         its owner moved to the selected account's UUID"
                     );
                 }
                 (old, account)
