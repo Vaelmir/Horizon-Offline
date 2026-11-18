@@ -3260,26 +3260,14 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     Ok(cmd)
 }
 
-/// The arguments and kept player file that make the game start as `name` offline. The GUI's
-/// Play builds its command itself (Msg::Session), so this is shared with `client_as`.
-pub fn apply_offline_identity(cmd: &mut std::process::Command, name: &str) {
+/// Keeps the selected offline name where every game client reads it (`horizon-player.txt`).
+/// No launch arguments are added: Batch 2 worked this way, and official Nightlies do not
+/// understand Horizon-only flags such as `--player-dir` or `--userType`.
+pub fn apply_offline_identity(_cmd: &mut std::process::Command, name: &str) {
     let _ = fs::write(
         game_home().join("horizon-player.txt"),
         format!("name:{name}\n"),
     );
-    let uuid = horizon_protocol::crypto::offline_uuid(name);
-    cmd.arg("--player-dir")
-        .arg(game_home())
-        .arg("--name")
-        .arg(name)
-        .arg("--username")
-        .arg(name)
-        .arg("--uuid")
-        .arg(horizon_protocol::crypto::uuid_string(uuid))
-        .arg("--accessToken")
-        .arg("0")
-        .arg("--userType")
-        .arg("legacy");
 }
 
 /// Start the game straight into a friend's world: `--server friend:CODE`.
