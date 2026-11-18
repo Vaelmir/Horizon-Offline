@@ -1861,7 +1861,7 @@ impl Launcher {
             .items_center()
             .gap(px(8.))
             .children(badge.map(|(label, color)| blocks::badge(label.to_string(), color, &t)));
-        if let Some(newer) = update.filter(|_| idle) {
+        if let Some(newer) = update.filter(|_| idle && !self.settings.dev_offline) {
             right = right.child(
                 button(
                     "native-update",
