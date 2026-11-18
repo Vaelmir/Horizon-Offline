@@ -3247,6 +3247,9 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     if let Some(file) = session.file {
         cmd.arg("--session-file").arg(file);
     } else if let Some(name) = &offline_name {
+        // Older game builds and the Windows run copy read the kept offline name from the
+        // player folder; name it explicitly so they never fall back to Player#####.
+        cmd.arg("--player-dir").arg(game_home());
         // Older game builds without `--username` still read the kept offline name; keep the
         // selected account there too, so every client starts as it rather than Player#####.
         let _ = fs::write(
