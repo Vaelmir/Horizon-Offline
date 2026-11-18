@@ -3247,28 +3247,7 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     if let Some(file) = session.file {
         cmd.arg("--session-file").arg(file);
     } else if let Some(name) = &offline_name {
-        // Older game builds and the Windows run copy read the kept offline name from the
-        // player folder; name it explicitly so they never fall back to Player#####.
-        cmd.arg("--player-dir").arg(game_home());
-        // Older game builds without `--username` still read the kept offline name; keep the
-        // selected account there too, so every client starts as it rather than Player#####.
-        let _ = fs::write(
-            game_home().join("horizon-player.txt"),
-            format!("name:{name}\n"),
-        );
-        // The game reads `--name`; the vanilla-shaped arguments also let other launch paths
-        // and logs see the same offline identity.
-        let uuid = horizon_protocol::crypto::offline_uuid(name);
-        cmd.arg("--name")
-            .arg(name)
-            .arg("--username")
-            .arg(name)
-            .arg("--uuid")
-            .arg(horizon_protocol::crypto::uuid_string(uuid))
-            .arg("--accessToken")
-            .arg("0")
-            .arg("--userType")
-            .arg("legacy");
+        apply_offline_identity(&mut cmd, name);
     }
     cmd.envs(session.env);
     if let Some(e) = session.offline {
@@ -3279,6 +3258,28 @@ pub fn client_as(tag: &str, who: Option<&str>) -> Result<Command, String> {
     }
     append_game_args(&mut cmd);
     Ok(cmd)
+}
+
+/// The arguments and kept player file that make the game start as `name` offline. The GUI's
+/// Play builds its command itself (Msg::Session), so this is shared with `client_as`.
+pub fn apply_offline_identity(cmd: &mut std::process::Command, name: &str) {
+    let _ = fs::write(
+        game_home().join("horizon-player.txt"),
+        format!("name:{name}\n"),
+    );
+    let uuid = horizon_protocol::crypto::offline_uuid(name);
+    cmd.arg("--player-dir")
+        .arg(game_home())
+        .arg("--name")
+        .arg(name)
+        .arg("--username")
+        .arg(name)
+        .arg("--uuid")
+        .arg(horizon_protocol::crypto::uuid_string(uuid))
+        .arg("--accessToken")
+        .arg("0")
+        .arg("--userType")
+        .arg("legacy");
 }
 
 /// Start the game straight into a friend's world: `--server friend:CODE`.

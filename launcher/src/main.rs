@@ -1255,8 +1255,16 @@ impl Launcher {
                             }
                         };
                         self.owner = Some(true);
+                        let offline_name = file.is_none().then(|| {
+                            Accounts::load()
+                                .offline_selected
+                                .unwrap_or_else(|| backend::Settings::load().offline_name)
+                        });
                         if let Some(file) = file {
                             cmd.arg("--session-file").arg(file);
+                        }
+                        if let Some(name) = offline_name {
+                            backend::apply_offline_identity(&mut cmd, &name);
                         }
                         cmd.envs(env);
                         // Still play, offline, and say why.
