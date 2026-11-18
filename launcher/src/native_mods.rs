@@ -1124,14 +1124,44 @@ fn hooks_in(source: &str) -> Option<u32> {
     line.trim_end().strip_suffix(';')?.parse().ok()
 }
 
-/// The native hook points' version of Horizon at `revision`, from GitHub (None: it has none).
+/// The native hook points' version of Horizon at `revision`: a source tree already unpacked
+/// beside the build first (offline and the bundled Native build), then GitHub's official
+/// repository, then this fork's mirror; None when none has it.
 pub(crate) fn hooks_at(revision: &str) -> Option<u32> {
-    let url = format!(
-        "https://raw.githubusercontent.com/{}/{revision}/{HOOKS_FILE}",
-        backend::REPO
-    );
-    let text = backend::get(&url).ok()?.into_string().ok()?;
-    hooks_in(&text)
+    if let Some(dir) = local_source(revision) {
+        if let Ok(text) = fs::read_to_string(dir.join(HOOKS_FILE)) {
+            if let Some(hooks) = hooks_in(&text) {
+                return Some(hooks);
+            }
+        }
+    }
+    for repo in [backend::REPO] {
+        let url = format!("https://raw.githubusercontent.com/{repo}/{revision}/{HOOKS_FILE}");
+        if let Ok(text) =
+            backend::get(&url).and_then(|r| r.into_string().map_err(|e| e.to_string()))
+        {
+            if let Some(hooks) = hooks_in(&text) {
+                return Some(hooks);
+            }
+        }
+    }
+    None
+}
+
+/// An unpacked source tree for `revision` (a short commit matches its full name).
+fn local_source(revision: &str) -> Option<std::path::PathBuf> {
+    let root = root().join("source");
+    fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(revision) || revision.starts_with(name))
+        })
 }
 
 /// The named hook points (name, version) a `native-hooks.json` lists; None when it isn't one.
@@ -1147,15 +1177,27 @@ fn catalog_in(text: &str) -> Option<HookCatalog> {
         .collect()
 }
 
-/// The named hook points of Horizon at `revision`, from GitHub (None: it has no catalog, as
-/// revisions from before d3e0774 that already had hook points v2).
+/// The named hook points of Horizon at `revision`: the local source first, then GitHub (None:
+/// it has no catalog, as revisions from before d3e0774 that already had hook points v2).
 fn catalog_at(revision: &str) -> Option<HookCatalog> {
-    let url = format!(
-        "https://raw.githubusercontent.com/{}/{revision}/{CATALOG}",
-        backend::REPO
-    );
-    let text = backend::get(&url).ok()?.into_string().ok()?;
-    catalog_in(&text)
+    if let Some(dir) = local_source(revision) {
+        if let Ok(text) = fs::read_to_string(dir.join(CATALOG)) {
+            if let Some(catalog) = catalog_in(&text) {
+                return Some(catalog);
+            }
+        }
+    }
+    for repo in [backend::REPO] {
+        let url = format!("https://raw.githubusercontent.com/{repo}/{revision}/{CATALOG}");
+        if let Ok(text) =
+            backend::get(&url).and_then(|r| r.into_string().map_err(|e| e.to_string()))
+        {
+            if let Some(catalog) = catalog_in(&text) {
+                return Some(catalog);
+            }
+        }
+    }
+    None
 }
 
 /// Where Horizon lists its named hook points, at the workspace root (horizon-mixins reads it there).
