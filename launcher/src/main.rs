@@ -1063,6 +1063,7 @@ impl Launcher {
                     &instance,
                     anyway,
                     on_base,
+                    true,
                     profile,
                     |step| {
                         let _ = tx.send(Msg::NativeProgress(step.label()));

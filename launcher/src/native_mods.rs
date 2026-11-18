@@ -2146,6 +2146,7 @@ fn pipeline(
     folder: &Path,
     anyway: bool,
     on_base: bool,
+    force: bool,
     profile: Profile,
     target: Target,
     progress: &impl Fn(Step),
@@ -2309,7 +2310,7 @@ fn pipeline(
     };
     let exists = target.directory(&version).join(".installed").is_file();
     let plan = classify(
-        exists,
+        exists && !force,
         last_record(target, profile, platform.cache_key()).as_ref(),
         &now,
     );
@@ -2607,6 +2608,7 @@ pub fn build(
     instance: &Instance,
     anyway: bool,
     on_base: bool,
+    force: bool,
     profile: Profile,
     progress: impl Fn(Step),
 ) -> Result<String, String> {
@@ -2622,6 +2624,7 @@ pub fn build(
                         folder,
                         anyway,
                         on_base,
+                        force,
                         profile,
                         Target::Client,
                         &progress,
@@ -2740,6 +2743,7 @@ pub fn build_server(
             folder,
             anyway,
             on_base,
+            false,
             profile,
             Target::Server,
             &progress,

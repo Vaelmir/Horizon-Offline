@@ -1398,6 +1398,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<(), String> {
                     &target,
                     allow_version_mismatch,
                     ignore_pins,
+                    false,
                     profile,
                     steps,
                 )
