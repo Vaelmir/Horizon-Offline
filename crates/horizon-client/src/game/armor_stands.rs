@@ -297,11 +297,17 @@ impl Game<'_> {
                 Some(s) => horizon_client::item_sync::equippable(s, self.res.items()),
                 None => horizon_client::item_sync::item_equippable(item, self.res.items()),
             };
-            let Some(asset) = equippable
+            let asset = match equippable
                 .filter(|e| e.slot == slot)
                 .and_then(|e| e.asset_id)
-            else {
-                continue;
+            {
+                Some(asset) => asset,
+                // Nexo custom armour can arrive without an equippable asset id; its item
+                // name still names the equipment asset the pack ships (`nexo:divine`).
+                None => match Self::custom_asset(item, slot, assets) {
+                    Some(asset) => asset,
+                    None => continue,
+                },
             };
             let kind = if layer == "leggings" {
                 "humanoid_leggings"
@@ -354,6 +360,31 @@ impl Game<'_> {
         }
         out
     }
+    /// The equipment asset a Nexo-style custom armour item names when the stack has no
+    /// `equippable` component: `nexo:mythical_chestplate` -> `nexo:mythical`.
+    fn custom_asset(item: &str, slot: &str, assets: &ArmorStandAssets) -> Option<String> {
+        let suffix = match slot {
+            "head" => "helmet",
+            "chest" => "chestplate",
+            "legs" => "leggings",
+            "feet" => "boots",
+            _ => return None,
+        };
+        let name = item.rsplit(':').next()?;
+        let base = name.strip_suffix(&format!("_{suffix}"))?;
+        let (namespace, _) = item.split_once(':').unwrap_or(("minecraft", item));
+        for asset in [
+            format!("nexo:{base}"),
+            format!("{namespace}:{base}"),
+            format!("minecraft:{base}"),
+        ] {
+            if assets.equipment.contains_key(&asset) {
+                return Some(asset);
+            }
+        }
+        None
+    }
+
     /// `PalettedTextureManager.getOrPrepare` for the trims drawn this frame
     /// (the player's armour and the armour stands'): each generated texture
     /// goes into an atlas trim slot, a free one, else the least recently
