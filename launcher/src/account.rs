@@ -1744,11 +1744,12 @@ pub struct Accounts {
     pub accounts: Vec<Account>,
     /// The UUID of the account the game starts with; none: the first one.
     pub selected: Option<String>,
-    /// Offline names an older launcher kept (`offline`), read only so that the next save also
-    /// deletes their skins and capes (`skins/<name>.png`, `skins/<name>.cape.png`). Its
-    /// `offline_selected` and `looks` are dropped on read.
-    #[serde(default, rename = "offline", skip_serializing)]
-    old_offline: Vec<String>,
+    /// Offline names the player added; no Microsoft account, no owner check.
+    #[serde(default)]
+    pub offline: Vec<String>,
+    /// The offline name Play uses when set; it wins over a selected Microsoft account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_selected: Option<String>,
 }
 
 /// The secrets an account keeps in `store`, if it still has them there.
@@ -1788,16 +1789,6 @@ impl Accounts {
         {
             let _ = std::fs::remove_file(&tmp);
             return Err(e.to_string());
-        }
-        // An older launcher's offline names: their skins and capes go too, missing files are fine.
-        if let Some(skins) = path.parent().map(|dir| dir.join("skins")) {
-            for name in &self.old_offline {
-                let key = name.to_ascii_lowercase();
-                for file in [format!("{key}.png"), format!("{key}.cape.png")] {
-                    let _ = std::fs::remove_file(skins.join(file));
-                }
-            }
-            let _ = std::fs::remove_dir(&skins);
         }
         Ok(())
     }
@@ -1882,6 +1873,52 @@ impl Accounts {
         }
         self.selected = Some(uuid.to_string());
         Ok(())
+    }
+
+    /// Minecraft's offline name rules: 1 to 16 letters, digits or underscores.
+    pub fn valid_offline_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.len() <= 16
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+
+    /// Minecraft-compatible deterministic offline UUID:
+    /// `UUID.nameUUIDFromBytes("OfflinePlayer:<name>")` — MD5 name-based UUID v3.
+    pub fn offline_uuid(name: &str) -> String {
+        let mut bytes = md5(format!("OfflinePlayer:{name}").as_bytes());
+        bytes[6] = (bytes[6] & 0x0f) | 0x30; // version 3
+        bytes[8] = (bytes[8] & 0x3f) | 0x80; // IETF variant
+        format!(
+            "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+            bytes[0], bytes[1], bytes[2], bytes[3],
+            bytes[4], bytes[5],
+            bytes[6], bytes[7],
+            bytes[8], bytes[9],
+            bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]
+        )
+    }
+
+    /// Adds an offline name (or selects it when it exists) and makes it the player.
+    pub fn play_as_offline(&mut self, name: &str) -> Result<(), String> {
+        let name = name.trim();
+        if !Self::valid_offline_name(name) {
+            return Err("Say an offline name of 1 to 16 letters, digits or _.".into());
+        }
+        if !self.offline.iter().any(|n| n == name) {
+            self.offline.push(name.to_string());
+        }
+        self.offline_selected = Some(name.to_string());
+        self.selected = None;
+        self.save()
+    }
+
+    /// Forgets an offline name, and clears it when it was the player.
+    pub fn remove_offline(&mut self, name: &str) {
+        self.offline.retain(|n| n != name);
+        if self.offline_selected.as_deref() == Some(name) {
+            self.offline_selected = None;
+        }
+        let _ = self.save();
     }
 
     /// A renewed profile (its name or skin changed) in place of the old one; who plays stays.
@@ -2579,6 +2616,81 @@ fn java_player_with(
         token: secrets.minecraft_token,
         xuid: secrets.xuid.unwrap_or_default(),
     })
+}
+
+/// MD5 digest of `data`, returning the 16-byte raw digest (RFC 1321).
+/// Used only for Minecraft-compatible offline UUID generation
+/// (`UUID.nameUUIDFromBytes("OfflinePlayer:<name>")`).
+fn md5(data: &[u8]) -> [u8; 16] {
+    const S: [u32; 64] = [
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+    ];
+    const K: [u32; 64] = [
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
+        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
+        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
+        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+    ];
+
+    let mut a: u32 = 0x67452301;
+    let mut b: u32 = 0xefcdab89;
+    let mut c: u32 = 0x98badcfe;
+    let mut d: u32 = 0x10325476;
+
+    let mut buf = data.to_vec();
+    let original_bits = (buf.len() as u64).wrapping_mul(8);
+    buf.push(0x80);
+    while buf.len() % 64 != 56 {
+        buf.push(0);
+    }
+    buf.extend_from_slice(&original_bits.to_le_bytes());
+
+    for chunk in buf.chunks(64) {
+        let mut w = [0u32; 16];
+        for i in 0..16 {
+            w[i] = u32::from_le_bytes([
+                chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3],
+            ]);
+        }
+        let (mut aa, mut bb, mut cc, mut dd) = (a, b, c, d);
+        for i in 0..64 {
+            let (f, g) = if i < 16 {
+                ((bb & cc) | (!bb & dd), i as u32)
+            } else if i < 32 {
+                ((bb & dd) | (cc & !dd), (5 * i + 1) % 16)
+            } else if i < 48 {
+                (bb ^ cc ^ dd, (3 * i + 5) % 16)
+            } else {
+                (cc ^ (bb | !dd), (7 * i) % 16)
+            };
+            let temp = aa
+                .wrapping_add(f)
+                .wrapping_add(K[i as usize])
+                .wrapping_add(w[g as usize]);
+            aa = dd;
+            dd = cc;
+            cc = bb;
+            bb = bb.wrapping_add(temp.rotate_left(S[i as usize]));
+        }
+        a = a.wrapping_add(aa);
+        b = b.wrapping_add(bb);
+        c = c.wrapping_add(cc);
+        d = d.wrapping_add(dd);
+    }
+
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&a.to_le_bytes());
+    out[4..8].copy_from_slice(&b.to_le_bytes());
+    out[8..12].copy_from_slice(&c.to_le_bytes());
+    out[12..16].copy_from_slice(&d.to_le_bytes());
+    out
 }
 
 #[cfg(test)]

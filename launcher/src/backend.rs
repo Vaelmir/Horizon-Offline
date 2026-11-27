@@ -2105,6 +2105,7 @@ fn minecraft_folders() -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = Settings::load().minecraft_dir.into_iter().collect();
     folders.extend([
         prepare::artifacts::minecraft_dir(None),
+        data_dir(),                       // portable: the folder beside the exe itself
         data_dir().join(sources::LINKED),
         data_dir().join("minecraft"),
     ]);
@@ -2594,9 +2595,18 @@ pub fn preparer(
                 match resolved? {
                     sources::Resolved::Folder(dir) => dir,
                     sources::Resolved::NotFound(checked, incomplete) => {
-                        download_for_owner(&pins, &own, &fetch, log).map_err(|e| {
-                            incomplete_or_not_found(&version, &checked, minecraft, incomplete, &e)
-                        })?;
+                        // Unauthenticated Mojang download (no Microsoft account required):
+                        // fetches the version manifest, client JAR, libraries, asset index
+                        // and asset objects directly from Mojang, verifying SHA-1 and size.
+                        let os = match sources::Os::current() {
+                            sources::Os::Linux => "linux",
+                            sources::Os::MacOs => "osx",
+                            sources::Os::Windows => "windows",
+                        };
+                        mojang::download(&pins, &own, os, 8, &fetch, &mojang::CANCEL, log)
+                            .map_err(|e| {
+                                incomplete_or_not_found(&version, &checked, minecraft, incomplete, &e)
+                            })?;
                         own
                     }
                 }
@@ -3380,6 +3390,14 @@ fn prune_versions(candidates: Vec<String>) -> Vec<String> {
 pub fn minecraft_dir(requested: Option<PathBuf>) -> Result<PathBuf, String> {
     Ok(requested
         .or(Settings::load().minecraft_dir)
+        .or_else(|| {
+            let p = data_dir().join("minecraft");
+            p.is_dir().then_some(p)
+        })
+        .or_else(|| {
+            let p = data_dir();
+            p.join("versions").is_dir().then_some(p)
+        })
         .or_else(default_minecraft_dir)
         .unwrap_or_else(|| prepare::artifacts::minecraft_dir(None)))
 }
