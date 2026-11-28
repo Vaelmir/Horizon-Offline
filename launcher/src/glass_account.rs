@@ -6,59 +6,55 @@
 
 use super::*;
 use crate::glass_ui::{self as ui, white, Tone};
+use crate::line_edit;
+use gpui::MouseButton;
 use horizon_theme::glass::{ink, radius};
 
 impl Launcher {
     pub(super) fn glass_account(&mut self, cx: &mut Context<Self>) -> Div {
-        let wide = self.window_width >= crate::glass_home::WIDE;
-        // Signed out, "who plays" would only repeat the Microsoft card's call to sign in.
-        if self.accounts.selected().is_none() {
-            return div().child(self.glass_microsoft_card(cx).w_full());
-        }
         let left = self.glass_who_plays();
-        let right = self.glass_microsoft_card(cx);
-        if wide {
-            div()
-                .flex()
-                .flex_row()
-                .gap(px(8.))
-                .child(left.flex_1().min_w(px(280.)).p(px(20.)))
-                .child(right.flex_none().w(px(360.)))
-        } else {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(16.))
-                .child(left.w_full().min_w_0().p(px(20.)))
-                .child(right.w_full())
-        }
+        let card = self.glass_offline_card(cx);
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(left.w_full().min_w_0().p(px(20.)))
+            .child(card.p(px(20.)))
     }
 
     /// The player now.
     fn glass_who_plays(&self) -> Div {
         let t = self.theme;
-        let (uuid, name, status) = match self.accounts.selected() {
-            Some(a) => (
-                Some(a.uuid.clone()),
-                a.name.clone(),
-                (Tone::Live, tr("Microsoft account · online servers too")),
-            ),
-            None => (
+        let (uuid, name, status) = if let Some(offline) = &self.accounts.offline_selected {
+            (
                 None,
-                tr("Sign in with Microsoft").to_string(),
-                (Tone::Off, tr(account::NEEDS_OWNER)),
-            ),
+                offline.clone(),
+                (Tone::Off, tr("Offline · single player and LAN worlds")),
+            )
+        } else {
+            match self.accounts.selected() {
+                Some(a) => (
+                    Some(a.uuid.clone()),
+                    a.name.clone(),
+                    (Tone::Live, tr("Microsoft account · online servers too")),
+                ),
+                    None => (
+                        None,
+                        self.accounts.offline_selected.clone().unwrap_or_default(),
+                        (Tone::Off, tr("Offline · single player and LAN worlds")),
+                    ),
+            }
         };
         let head = div()
             .flex_none()
-            .size(px(56.))
-            .rounded(px(14.))
+            .size(px(80.))
+            .rounded(px(20.))
             .overflow_hidden()
             .child(
                 self.profile_heads
-                    .draw(uuid.as_deref(), 56., self.scale, &t),
+                    .draw(uuid.as_deref(), 80., self.scale, &t),
             );
-        let header = div().flex().items_center().gap(px(16.)).child(head).child(
+        let header = div().flex().items_center().gap(px(20.)).child(head).child(
             div()
                 .flex()
                 .flex_col()
@@ -68,10 +64,8 @@ impl Launcher {
                     div()
                         .font_family(horizon_theme::glass::DISPLAY_FONT)
                         .font_weight(FontWeight::SEMIBOLD)
-                        // A compact summary: the top bar and the account rows name the
-                        // player too, so this is no page headline.
-                        .text_size(px(22.))
-                        .line_height(px(28.))
+                        .text_size(px(32.))
+                        .line_height(px(32.))
                         .text_color(white(ink::FULL))
                         .truncate()
                         .child(name),
@@ -95,111 +89,114 @@ impl Launcher {
         div().flex().flex_col().child(header)
     }
 
-    /// The Microsoft card: the accounts signed in here, then adding one (the mockup's card).
-    fn glass_microsoft_card(&mut self, cx: &mut Context<Self>) -> Div {
+    /// The offline names, and the field that adds one; Play uses the picked name.
+    fn glass_offline_card(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let has_accounts = !self.accounts.accounts.is_empty();
-        let (rows, _) = if has_accounts {
-            ui::flat_rows(|| self.microsoft_rows(cx))
-        } else {
-            (div(), 0)
-        };
-        let (title, detail, action) = self.sign_in_parts(cx);
-        let configured = account::client_id().is_some();
-        let idle = self.sign_in_state.is_none()
-            || matches!(self.sign_in_state, Some(SignInState::Done(_)));
-        let first = !has_accounts && self.sign_in_target.is_none();
-        let heading = if first {
-            tr("Play online with your Microsoft account").to_string()
-        } else {
-            title
-        };
-        let note: AnyElement = if first && configured && self.sign_in_state.is_none() {
-            div()
-                .child(tr(
-                    "Sign in with the account that owns Minecraft: Java Edition. Your name and \
-                     skin come along to online servers, like in other launchers.",
-                ))
-                .into_any_element()
-        } else {
-            detail.into_any_element()
-        };
-        // Adding an account is the mockup's white button; signing one in again, the code and
-        // the waiting keep their own buttons.
-        let button: Option<AnyElement> = if configured && idle && self.sign_in_target.is_none() {
-            Some(
-                keyboard(
+        let mut chips = div().flex().flex_wrap().gap(px(8.));
+        for name in self.accounts.offline.clone() {
+            let plays = self.accounts.offline_selected.as_deref() == Some(name.as_str());
+            let who = name.clone();
+            let forget = name.clone();
+            chips =
+                chips.child(
                     div()
-                        .id("glass-sign-in")
+                        .id(SharedString::from(format!("offline-{name}")))
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .gap(px(10.))
-                        .h(px(48.))
-                        .w_full()
-                        .mt(px(24.))
-                        .rounded(px(radius::ROW))
-                        .bg(gpui::white())
-                        // On a light plate, Microsoft's white button keeps an edge.
-                        .when(ui::light(), |d| d.border_1().border_color(ui::white(0.15)))
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.9))
-                        .font_family(horizon_theme::glass::FONT)
-                        .text_size(px(15.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(gpui::rgb(0x100a1f))
-                        .child(microsoft::logo(18.))
-                        .child(tr("Sign in with Microsoft")),
-                    &t,
-                )
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.start_sign_in();
-                    cx.notify();
+                        .gap(px(6.))
+                        .h(px(36.))
+                        .px(px(12.))
+                        .rounded(px(18.))
+                        .bg(if plays { white(0.16) } else { white(0.06) })
+                        .when(!plays, |d| {
+                            d.cursor_pointer()
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let _ = this.accounts.play_as_offline(&who);
+                                    this.save_settings();
+                                    cx.notify();
+                                }))
+                        })
+                        .child(ui::text(13., FontWeight::MEDIUM, 0.9).child(name.clone()))
+                        .child(ui::quiet("offline-forget", tr("×"), 22., &t).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.accounts.remove_offline(&forget);
+                                cx.notify();
+                            }),
+                        )),
+                );
+        }
+        let focus = self.offline_focus.clone();
+        let input = line_edit::content(
+            &self.offline_input,
+            &t,
+            self.offline_focused,
+            false,
+            false,
+            tr("Add a name"),
+        );
+        let field =
+            div()
+                .id("offline-name")
+                .track_focus(&focus)
+                .flex()
+                .items_center()
+                .h(px(44.))
+                .px(px(12.))
+                .rounded(px(12.))
+                .bg(white(0.05))
+                .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    match line_edit::handle(&mut this.offline_input, ev, cx) {
+                        line_edit::Key::Enter => {
+                            this.offline_name_add();
+                            cx.notify();
+                        }
+                        line_edit::Key::Escape => window.blur(cx),
+                        _ => {}
+                    }
                 }))
-                .into_any_element(),
-            )
-        } else {
-            action.map(|a| div().mt(px(20.)).child(a).into_any_element())
-        };
+                .child(div().flex_1().min_w_0().child(input));
+        let field = line_edit::mouse(field, cx, |this| &mut this.offline_input).on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, _, window, cx| {
+                window.focus(&this.offline_focus, cx);
+                cx.notify();
+            }),
+        );
+        let add = ui::quiet("offline-add", tr("Add"), 32., &t)
+            .px(px(12.))
+            .text_size(px(13.))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.offline_name_add();
+                cx.notify();
+            }));
         div()
             .flex()
             .flex_col()
-            .rounded(px(16.))
-            .bg(white(0.045))
-            .border_1()
-            .border_color(white(ui::edge::REST))
-            .p(px(24.))
-            .when(has_accounts, |d| {
-                d.child(rows.mx(px(-16.)).mt(px(-16.)).mb(px(16.)))
-            })
-            .child(microsoft::logo(36.))
+            .gap(px(12.))
+            .child(ui::text(22., FontWeight::SEMIBOLD, 0.95).child(tr("Offline accounts")))
+            .child(
+                ui::text(14., FontWeight::NORMAL, 0.6)
+                    .child(tr("Play without a Microsoft account.")),
+            )
+            .child(chips)
             .child(
                 div()
-                    .mt(px(20.))
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_size(px(22.))
-                    .line_height(px(27.5))
-                    .text_color(white(ink::FULL))
-                    .child(heading),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(field.w(px(200.)))
+                    .child(add),
             )
-            .child(
-                ui::text(14., FontWeight::NORMAL, 0.65)
-                    .mt(px(8.))
-                    .line_height(px(21.7))
-                    .child(note),
-            )
-            .children(button)
-            .when(configured, |d| {
-                d.child(
-                    ui::text(12., FontWeight::NORMAL, 0.45)
-                        .mt(px(12.))
-                        .line_height(px(18.))
-                        .child(tr(
-                            "Microsoft's own page opens in your browser. Horizon never sees your \
-                             password.",
-                        )),
-                )
-            })
+    }
+
+    fn offline_name_add(&mut self) {
+        let name = self.offline_input.text().trim().to_string();
+        match self.accounts.play_as_offline(&name) {
+            Ok(()) => {
+                self.save_settings();
+                self.offline_input = line_edit::LineEdit::new(String::new(), 16, 44);
+            }
+            Err(e) => self.client_error = Some(e),
+        }
     }
 }
