@@ -201,8 +201,10 @@ impl WorldRequest {
         // under the offline profile moves its owner to the account at open — the player
         // file, its `UUID` and level.dat's `singleplayer_uuid`. Its entities follow as
         // their chunks load (`owner_migration`, `entity_nbt::migrate_player_uuid`).
-        let owner_migration = owner.and_then(|(player, account)| {
-            let old = horizon_protocol::crypto::offline_uuid(&player);
+        let owner_migration = owner.and_then(|(_, account)| {
+            let old = level
+                .player_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)?;
             (old != account).then(|| {
                 if created {
                     // `IntegratedServer.initServer` saves with the profile before the first

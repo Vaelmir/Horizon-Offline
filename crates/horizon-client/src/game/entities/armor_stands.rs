@@ -314,6 +314,40 @@ impl Game<'_> {
         horizon_client::item_render::cit::worn_rule(rules, kind, stack, item_max)
             .and_then(|i| rules.rules.get(i))
     }
+    /// The equipment asset a server's custom armour names through its item model: its base
+    /// item is a plain vanilla one (`minecraft:leather_chestplate`) whose
+    /// `minecraft:item_model` names a custom item (`nexo:divine_chestplate`), and that name
+    /// names the equipment asset the pack ships (`nexo:divine`). Only a model outside
+    /// `minecraft:` counts: vanilla draws worn armour from `equippable`, and a vanilla model
+    /// id is the item's own inventory sprite.
+    fn model_asset(stack: &ItemStack, slot: &str, assets: &ArmorStandAssets) -> Option<String> {
+        let model = horizon_client::save::text(stack.data()?.other("minecraft:item_model"))?;
+        let (namespace, _) = model
+            .split_once(':')
+            .unwrap_or(("minecraft", model.as_str()));
+        (namespace != "minecraft").then(|| Self::custom_asset(&model, slot, assets))?
+    }
+    /// The equipment asset a Nexo-style custom armour item names when the stack has no
+    /// `equippable` component: `nexo:mythical_chestplate` -> `nexo:mythical`.
+    fn custom_asset(item: &str, slot: &str, assets: &ArmorStandAssets) -> Option<String> {
+        let suffix = match slot {
+            "head" => "helmet",
+            "chest" => "chestplate",
+            "legs" => "leggings",
+            "feet" => "boots",
+            _ => return None,
+        };
+        let name = item.rsplit(':').next()?;
+        let base = name.strip_suffix(&format!("_{suffix}"))?;
+        let (namespace, _) = item.split_once(':').unwrap_or(("minecraft", item));
+        [
+            format!("{namespace}:{base}"),
+            format!("nexo:{base}"),
+            format!("minecraft:{base}"),
+        ]
+        .into_iter()
+        .find(|asset| assets.equipment.contains_key(asset))
+    }
     /// The atlas rect of an armour layer `texture` of equipment asset `asset`, or of the one CIT
     /// armour rule `cit` puts there when the atlas has it.
     fn armor_layer_rect(
@@ -395,9 +429,14 @@ impl Game<'_> {
                 Some(s) => horizon_client::item_sync::equippable(s, self.res.items()),
                 None => horizon_client::item_sync::item_equippable(item, self.res.items()),
             };
-            let Some(asset) = equippable
-                .filter(|e| e.slot == slot)
-                .and_then(|e| e.asset_id)
+            let Some(asset) = stack
+                .and_then(|s| Self::model_asset(s, slot, assets))
+                .or_else(|| {
+                    equippable
+                        .filter(|e| e.slot == slot)
+                        .and_then(|e| e.asset_id)
+                })
+                .or_else(|| Self::custom_asset(item, slot, assets))
             else {
                 continue;
             };
