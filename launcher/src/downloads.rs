@@ -919,6 +919,42 @@ pub fn install_metadata(url: &str) -> Result<Vec<u8>, String> {
         None => run(engine.metadata(url, &crate::mojang::CANCEL)),
     }
 }
+
+pub fn get_bytes_unlimited(url: &str) -> Result<Vec<u8>, String> {
+    let engine = shared()?;
+    for attempt in 0..=engine.config.retries {
+        match crate::backend::get(url) {
+            Ok(response) => {
+                let mut body = Vec::new();
+                match response.into_reader().read_to_end(&mut body) {
+                    Ok(_) => {
+                        if let Some(metrics) = VISIBLE.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+                            metrics
+                                .counters
+                                .bytes
+                                .fetch_add(body.len() as u64, Relaxed);
+                        }
+                        return Ok(body);
+                    }
+                    Err(e) => {
+                        if attempt == engine.config.retries {
+                            return Err(e.to_string());
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                if attempt == engine.config.retries {
+                    return Err(e);
+                }
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(
+            100 * (attempt as u64 + 1),
+        ));
+    }
+    Err("download failed".into())
+}
 /// `spec` as curl spells a proxy, which reqwest and the native builds' Cargo read: SOCKS5 as
 /// `socks5h`, the proxy resolving host names (curl takes a bare `socks` for SOCKS4), and an
 /// address without a scheme as `http://`.
