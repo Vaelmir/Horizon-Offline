@@ -945,8 +945,15 @@ pub fn data_dir() -> PathBuf {
     if cfg!(test) {
         return crate::data_location::test_home().join("launcher");
     }
-    // A location that does not open stands in as the default folders, as
-    // `data_location::startup` makes it for the window: never a panic here.
+    // Portable: if the exe sits beside a Horizon data folder (settings.json or versions/),
+    // use that folder so the build stays self-contained and distributable.
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            if dir.join("settings.json").is_file() || dir.join("versions").is_dir() {
+                return dir.to_path_buf();
+            }
+        }
+    }
     if let Ok(Some(roots)) = crate::data_location::configured_roots() {
         return roots.launcher;
     }
