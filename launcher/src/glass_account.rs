@@ -8,7 +8,7 @@ use super::*;
 use crate::glass_ui::{self as ui, white, Tone};
 use crate::line_edit;
 use gpui::MouseButton;
-use horizon_theme::glass::{ink, radius};
+use horizon_theme::glass::ink;
 
 impl Launcher {
     pub(super) fn glass_account(&mut self, cx: &mut Context<Self>) -> Div {
