@@ -8,6 +8,14 @@
   <sub>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.</sub>
 </p>
 
+## Source
+
+- **Source commit:** `2bcbfe8` (branch `main`) — adds the `mods/` parity-source packaging fix on top of the launcher build commit `c095928472402a30a62a4d46e06dc1157fc273a5`.
+- **Upstream baseline:** `horizon-rust/horizon` 0.2.108 (baseline `7954f21`).
+- **Minecraft:** Java Edition 26.3 (protocol 777, DataVersion 5023) — verified against `crates/horizon-core/src/version.rs`.
+- **Built (UTC):** 2026-11-28T17:04:17Z
+- **Toolchain:** rustc 1.100.0, cargo 1.100.0, Temurin JDK 25.0.4.1, target x86_64-pc-windows-msvc
+
 ## What this fork is
 
 Horizon Offline is an **unofficial fork** of [Horizon](https://github.com/horizon-rust/horizon)
