@@ -46,6 +46,15 @@ $versionDir = Join-Path $stage "versions\26.3"
 if (-not (Test-Path -LiteralPath $versionDir)) { throw "Template has no versions\26.3 folder" }
 Copy-Item -LiteralPath $client -Destination (Join-Path $versionDir "horizon-client.exe") -Force
 
+# Include the parity source tree so the launcher can verify preparers between versions
+# (legacy_fingerprint/same_preparer read mods/horizon/src/test/java/.../parity).
+$modsSrc = Join-Path $root "mods"
+if (Test-Path -LiteralPath $modsSrc) {
+    $modsDst = Join-Path $versionDir "mods"
+    if (Test-Path -LiteralPath $modsDst) { Remove-Item -LiteralPath $modsDst -Recurse -Force }
+    Copy-Item -LiteralPath $modsSrc -Destination $modsDst -Recurse -Force
+}
+
 $stamp = Get-Date -Format "yyyy-MM-dd HH:mm:ss"
 $launcherHash = (Get-FileHash -Algorithm SHA256 $baseLauncher).Hash
 $clientHash = (Get-FileHash -Algorithm SHA256 (Join-Path $versionDir "horizon-client.exe")).Hash
