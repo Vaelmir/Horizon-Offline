@@ -615,6 +615,36 @@ pub fn prepare_with_progress(
     prepare_impl(options, log, progress, false)
 }
 
+/// Validates the shipped `exporters/` bundle of `root` against this preparer's own sources and
+/// the pinned inputs, with no Minecraft files present and no Java run: the bundle key covers the
+/// parity sources, the compiler settings in `crates/horizon-prepare/src/exporters.rs` and
+/// `research-lock.json` alone, and every class's hash is checked against the manifest. This is
+/// how a checkout's committed `exporters/` are checked before they are packaged. Returns
+/// `<key> <classes>`.
+pub fn check_exporters(root: &Path) -> Result<String, String> {
+    if !exporters::available(root) {
+        return Err(format!(
+            "the exporters in {} don't match this preparer's sources and pinned inputs: \
+             regenerate them from your own Minecraft with `horizon-prepare compile-exporters`",
+            root.join("exporters").display()
+        ));
+    }
+    let manifest = pyjson::loads(
+        &fs::read_to_string(root.join("exporters/manifest.json")).map_err(|e| e.to_string())?,
+    )?;
+    let key = manifest
+        .get("key")
+        .and_then(Value::as_str)
+        .ok_or("the exporters' manifest.json has no key")?
+        .to_owned();
+    let classes = manifest
+        .get("classes")
+        .and_then(Value::as_object)
+        .map(|classes| classes.len())
+        .unwrap_or(0);
+    Ok(format!("{key} {classes}"))
+}
+
 /// Release build tool: compile and link-check only Horizon's original exporter classes.
 pub fn compile_exporters(options: &Options, log: Log) -> Result<PathBuf, String> {
     prepare_impl(options, log, &|_| {}, true)

@@ -527,3 +527,55 @@ fn checksum_lists_read_both_sha256sum_forms() {
     );
     assert!(parse_sums("nothex  a.zip\n").is_err());
 }
+
+#[test]
+fn the_fork_keys_file_parses() {
+    assert!(parse_keys(FORK_KEYS).is_ok());
+}
+
+#[test]
+fn fork_repository_selects_only_the_fork_key() {
+    let fork = parse_keys(FORK_KEYS).unwrap();
+    let upstream = parse_keys(KEYS).unwrap();
+    // The fork repository selects the fork key file, and only it.
+    assert_eq!(trusted_keys_for("Vaelmir/Horizon-Offline"), fork);
+    assert_ne!(fork, upstream);
+    // Upstream still selects its own key file.
+    assert_eq!(trusted_keys_for("horizon-rust/horizon"), upstream);
+    // Unknown repositories still fail closed.
+    assert!(trusted_keys_for("someone/horizon").is_empty());
+}
+
+#[test]
+fn one_repositorys_key_never_verifies_anothers_release() {
+    let (upstream, _) = SigningKey::generate().unwrap();
+    let (other, _) = SigningKey::generate().unwrap();
+    let upstream_text = upstream.public_base64();
+    let sums = sums_file(&[("horizon-windows-x64.zip".into(), "ab".repeat(32))]);
+    let tag = "nightly-2026-12-03-f459674";
+    let fork_keys = parse_keys(repository_keys("Vaelmir/Horizon-Offline", &upstream_text)).unwrap();
+    let upstream_keys = parse_keys(repository_keys("horizon-rust/horizon", &upstream_text)).unwrap();
+    // A signature by the upstream test key is accepted upstream but refused by the fork.
+    assert!(verify(tag, sums.as_bytes(), &upstream.sign(tag, sums.as_bytes()), &upstream_keys).is_ok());
+    assert!(verify(tag, sums.as_bytes(), &upstream.sign(tag, sums.as_bytes()), &fork_keys).is_err());
+    // A signature by an unrelated key is refused by both repositories.
+    assert!(verify(tag, sums.as_bytes(), &other.sign(tag, sums.as_bytes()), &fork_keys).is_err());
+    assert!(verify(tag, sums.as_bytes(), &other.sign(tag, sums.as_bytes()), &upstream_keys).is_err());
+    // The wrong tag is refused even under the right key.
+    assert!(verify("nightly", sums.as_bytes(), &upstream.sign(tag, sums.as_bytes()), &upstream_keys).is_err());
+}
+
+#[test]
+fn a_modified_checksums_file_is_refused() {
+    let (key, _) = SigningKey::generate().unwrap();
+    let sums = sums_file(&[("horizon-windows-x64.zip".into(), "ab".repeat(32))]);
+    let signature = key.sign("nightly", sums.as_bytes());
+    let keys = [key.public()];
+    // The exact sums verify.
+    assert!(verify("nightly", sums.as_bytes(), &signature, &keys).is_ok());
+    // A tampered sums file (one hex digit changed) is refused.
+    let mut tampered = sums.clone();
+    let first = if sums.starts_with('a') { 'b' } else { 'a' };
+    tampered.replace_range(0..1, &first.to_string());
+    assert!(verify("nightly", tampered.as_bytes(), &signature, &keys).is_err());
+}

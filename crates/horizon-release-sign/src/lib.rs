@@ -29,6 +29,7 @@ pub const SIGNATURE: &str = "SHA256SUMS.sig";
 pub const SIGNATURE_V2: &str = "SHA256SUMS.v2.sig";
 
 const KEYS: &str = include_str!("../release-keys.txt");
+const FORK_KEYS: &str = include_str!("../fork-release-keys.txt");
 const LEGACY: &str = include_str!("../legacy-releases.txt");
 
 /// An Ed25519 public key.
@@ -40,8 +41,9 @@ pub fn trusted_keys() -> Vec<PublicKey> {
     trusted_keys_for("horizon-rust/horizon")
 }
 
-/// Repository-scoped release trust: `release-keys.txt` for horizon-rust/horizon. Any other repository has no
-/// trusted keys, so its downloads fail closed.
+/// Repository-scoped release trust: `release-keys.txt` for horizon-rust/horizon, `fork-release-keys.txt`
+/// for Vaelmir/Horizon-Offline. The two files are separate so one repository's key can never verify
+/// another repository's releases. Any other repository has no trusted keys, so its downloads fail closed.
 pub fn trusted_keys_for(repository: &str) -> Vec<PublicKey> {
     parse_keys(repository_keys(repository, KEYS)).unwrap_or_default()
 }
@@ -92,6 +94,9 @@ fn extra_sdk_keys() -> Vec<PublicKey> {
 fn repository_keys<'a>(repository: &str, keys: &'a str) -> &'a str {
     match repository {
         "horizon-rust/horizon" => keys,
+        // The Horizon Offline fork's own releases, signed with its own key (fork-release-keys.txt). Kept
+        // separate from upstream's keys so neither repository's key can verify the other's releases.
+        "Vaelmir/Horizon-Offline" => FORK_KEYS,
         _ => "",
     }
 }

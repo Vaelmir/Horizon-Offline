@@ -11,7 +11,7 @@ use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 
 /// Authority for game, launcher and native SDK release reads on this fork.
-pub const REPO: &str = "horizon-rust/horizon";
+pub const REPO: &str = "Vaelmir/Horizon-Offline";
 
 /// Where a crash is reported.
 pub fn issues_url() -> String {
@@ -4654,6 +4654,22 @@ mod tests {
     use super::*;
     use std::cmp::Ordering::*;
     use std::ffi::OsStr;
+
+    /// Release discovery, download and signature trust all target this fork's repository.
+    #[test]
+    fn release_discovery_targets_the_fork_repository() {
+        assert_eq!(REPO, "Vaelmir/Horizon-Offline");
+        assert!(
+            release_list_url()
+                .contains("api.github.com/repos/Vaelmir/Horizon-Offline/releases?per_page=100"),
+            "{}",
+            release_list_url()
+        );
+        assert_eq!(
+            crate::signed::asset_url("nightly", "horizon-windows-x64.zip"),
+            "https://github.com/Vaelmir/Horizon-Offline/releases/download/nightly/horizon-windows-x64.zip"
+        );
+    }
 
     fn pe_architecture(bytes: &[u8]) -> Option<GameArchitecture> {
         if bytes.get(..2)? != b"MZ" {

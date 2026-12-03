@@ -1,5 +1,5 @@
 name: game build
-# Builds the game for every platform from `ref`: the Java exporters, then Linux and the Linux server, Windows x64
+# Builds the game for every platform from `ref`: the committed Java exporters, then Linux and the Linux server, Windows x64
 # and ARM64 on GitHub, and macOS on the Mac mini's runner with a 1500-frame offscreen run of a new world (smoke-test.json): Apple
 # Silicon, and Intel cross-built there for x86_64-apple-darwin and checked under Rosetta 2 (#1161). Called by
 # nightly-build.yml (the Nightly, which release.yml starts), always from main's copy of this file: the caller's
@@ -67,82 +67,10 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-  exporters:
-    # This runner holds the maintainer's own pinned Minecraft jars. Only our classes leave it. An untrusted build
-    # goes to the Mac mini's nightly runner (macOS + horizon-nightly: ludovics-mac-mini-nightly, beside the one that
-    # runs pull requests' parity jobs, so a nightly never waits behind their queue), never the release runner
-    # (MAC_RUNNER: ludovics-mac-mini-release) nor parity-main's.
-    runs-on: ${{ inputs.trusted && vars.MAC_RUNNER || fromJSON('["self-hosted", "macOS", "horizon-nightly"]') }}
-    # Three full preparations (two isolated, one batched) besides the compile, and up to 60 min of waiting for turns
-    # at compiling on the Mac (tools/compile_lock.py), shared by the job's compiles.
-    timeout-minutes: 150
-    env:
-      # An empty RUSTC_WRAPPER also overrides a build.rustc-wrapper in any cargo config. The variables cargo_isolation.py
-      # refuses may be set here only empty.
-      RUSTC_WRAPPER: ''
-      RUSTC_WORKSPACE_WRAPPER: ''
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-          clean: true
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
-        with:
-          toolchain: stable
-      - name: A fresh cargo home and no cargo configuration from outside the checkout
-        # The guard comes from this workflow's commit (GITHUB_WORKFLOW_SHA: the caller's, whose ./ copy of this file
-        # runs), never from the checkout it checks, which may be an older commit without it. It is fetched into a new
-        # folder and run by the system's own curl and Python (curl -q: no curlrc; python3 -I -S: no environment, no
-        # site), and the step passes only when its last line says it finished.
-        run: |
-          set -euo pipefail
-          [ -x /usr/bin/python3 ] || { echo "::error::/usr/bin/python3 is missing"; exit 1; }
-          dir="$(/usr/bin/mktemp -d "$RUNNER_TEMP/workflow-tools.XXXXXX")"
-          url="https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_WORKFLOW_SHA/tools/ci/cargo_isolation.py"
-          /usr/bin/curl -q --fail --silent --show-error --proto '=https' --proto-redir '=https' --max-redirs 0 \
-            --noproxy '*' --max-time 60 --retry 5 -o "$dir/cargo_isolation.py" "$url"
-          out="$(/usr/bin/python3 -I -S "$dir/cargo_isolation.py" "$GITHUB_WORKSPACE")" || { printf '%s\n' "$out"; exit 1; }
-          printf '%s\n' "$out"
-          [ "${out##*$'\n'}" = "cargo isolation: clean" ] || { echo "::error::the cargo guard did not finish"; exit 1; }
-      - run: bash tools/ci/runner-env.sh
-        env:
-          # Nightly, dry-run and release Mac jobs don't read machine-shared caches: no sccache, and a fresh cargo home
-          # per run (rustup's toolchains stay the machine's).
-          HORIZON_NO_SCCACHE: '1'
-      - run: bash tools/ci/vanilla-data.sh
-      - name: The preparer, compiled in its turn
-        shell: bash
-        # target/ is gone after the clean checkout, and vanilla-data.sh builds the preparer only when it prepares
-        # afresh. Its own step, exec'd, so a cancelled job's signals reach the turn's holder (tools/compile_lock.py).
-        run: |
-          [ -f tools/ci/compile-lock.sh ] || { echo "  compile lock: this ref has no tools/ci/compile-lock.sh: compiling without a turn"; exec cargo build --release --locked -p horizon-prepare; }
-          exec bash tools/ci/compile-lock.sh build -- cargo build --release --locked -p horizon-prepare
-      - name: Compile and validate original exporters against the pinned jars
-        shell: bash
-        run: |
-          set -euo pipefail
-          # Compiled here, never taken from the runner's shared preparations: pull requests' parity jobs
-          # write those (vanilla-data.sh links .local/exporters to them).
-          rm -rf .local/exporters
-          bundle=$(target/release/horizon-prepare compile-exporters --root "$PWD" | tail -1)
-          mkdir -p exporters
-          cp -R "$bundle/server" "$bundle/client" "$bundle/manifest.json" exporters/
-          # Only our classes and their manifest leave this runner.
-          stray=$(find exporters -type f ! -path exporters/manifest.json \
-            ! \( -name '*.class' \( -path 'exporters/server/dev/horizonlab/parity/*' -o -path 'exporters/client/dev/horizonlab/parity/*' \) \))
-          [ -z "$stray" ] || { echo "::error::not one of our classes: $stray"; exit 1; }
-          python3 tools/check_prepare_exporters.py --binary target/release/horizon-prepare
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: original-exporters
-          path: exporters/
-          if-no-files-found: error
-          retention-days: 3
-      - name: The run's cargo home removed
-        if: always()
-        run: rm -rf "$RUNNER_TEMP/cargo-home"
-
+  # The original Horizon exporters ship in the checkout (they are this repository's own classes, their
+  # manifest key derived from the committed parity sources and research-lock.json alone), so no
+  # self-hosted macOS runner with pinned Minecraft jars is needed to build: every platform's build job
+  # validates the committed bundle with `horizon-prepare check-exporters` before it packages.
   polytone-windows:
     # The Polytone path regressions (#18051): resource paths joined with `\` list nothing on Windows. A job of its own
     # beside `build windows`, not a step in it, so the Windows archive doesn't wait ~25 min for a test binary. It
@@ -175,7 +103,7 @@ jobs:
           cargo test --release --locked -p horizon-client-render --lib particles::polytone::tests::
 
   build:
-    needs: [exporters, wasm-std]
+    needs: [wasm-std]
     name: build ${{ matrix.name }}
     # Windows ARM64 and musl are new: a failure never holds the other platforms' release (the signing job
     # needs this job, and a failed entry of it would fail it). The release steps leave the missing
@@ -415,10 +343,26 @@ jobs:
           path: ${{ runner.temp }}/smoke-test.json
           if-no-files-found: error
           retention-days: 3
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: original-exporters
-          path: exporters
+      - name: The committed exporters are this preparer's own classes for the pinned inputs
+        # Native-host entries only: the cross-compiled entries (windows-arm64, macos-x64) and the
+        # musl entry (built in Alpine) have no runnable host binary here, and the committed bundle
+        # is the same files this commit's native entries validate. No Minecraft jars and no Java:
+        # the bundle key covers the parity sources, the compiler settings and research-lock.json
+        # alone, and every class's hash is checked against the manifest
+        # (crates/horizon-prepare/src/exporters.rs, `valid`). The preparer was just built.
+        if: ${{ !matrix.musl && !matrix.target }}
+        run: |
+          set -euo pipefail
+          out=$("$BIN/horizon-prepare${{ matrix.exe }}" check-exporters --root "$PWD" | tr -d '\r')
+          echo "$out"
+          key=${out#exporters }
+          [ "$key" != "$out" ] || { echo "::error::check-exporters printed no report"; exit 1; }
+          classes=${key#* }
+          key=${key% *}
+          expected=8b2e4544919a2ae61b724f28afa30ce468f54e1dfd89280f12812373e06844a4
+          [ "$key" = "$expected" ] || { echo "::error::exporter key $key is not the approved $expected"; exit 1; }
+          [ "$classes" = 75 ] || { echo "::error::expected 75 exporter classes, got $classes"; exit 1; }
+          find exporters -type f -name '*.jar' | grep . && { echo "::error::a jar in exporters/"; exit 1; } || true
       - name: Build, check and package for musl in Alpine
         if: matrix.musl
         # Run Docker on the Ubuntu host: JavaScript actions themselves require glibc.

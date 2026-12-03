@@ -8,6 +8,9 @@
 *.class
 *.jfr
 *.hprof
+# The committed original exporter bundle is release input, not build output: its classes are
+# Horizon's own, inventoried in tools/ci/exporters.sha256 (no Minecraft jars or classes).
+!exporters/**/*.class
 /decompiled/
 /minecraft/
 /assets/
@@ -37,8 +40,6 @@
 /crash-reports/
 /debug/
 
-# Release-only compiled original exporter bundle.
-/exporters/
 # A local build's Microsoft client ID (launcher/build.rs): never committed.
 /launcher/.msa-client-id
 

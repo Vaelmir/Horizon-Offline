@@ -1,0 +1,7 @@
+# The public keys Horizon Offline's own releases are signed with (docs/security.md, "Signed updates"):
+# one base64 Ed25519 key per line. The launcher and horizon-server build these in and refuse a
+# download no key here signed. This file is scoped to the Vaelmir/Horizon-Offline repository only
+# (see repository_keys in lib.rs): an upstream horizon-rust/horizon key can never verify a fork
+# release, and a fork key can never verify an upstream release.
+# The private key exists only as the RELEASE_SIGNING_KEY secret of the repository's `release` environment.
+A2XVDQJtHuZFiHjmlOkdVLbehfjdPyNgEJFuMbcZJEQ=

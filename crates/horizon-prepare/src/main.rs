@@ -21,6 +21,7 @@ Usage: horizon-prepare [--prepare] [--server-jar PATH] [--minecraft-dir PATH] [-
        horizon-prepare --check [--root PATH] [--output PATH]
        horizon-prepare --launch-api [--root PATH]
        horizon-prepare compile-exporters [--root PATH]
+       horizon-prepare check-exporters [--root PATH]
        horizon-prepare sounds [--minecraft-dir PATH] [--version-json PATH] [--assets-dir PATH] [--root PATH] [--output PATH]
        horizon-prepare panorama [--minecraft-dir PATH] [--version-json PATH] [--assets-dir PATH] [--root PATH] [--output PATH]
        horizon-prepare fonts [--minecraft-dir PATH] [--version-json PATH] [--assets-dir PATH] [--root PATH] [--output PATH]
@@ -62,6 +63,8 @@ Usage: horizon-prepare [--prepare] [--server-jar PATH] [--minecraft-dir PATH] [-
 Needs Minecraft played once from the official launcher, and Java of the version
 research-lock.json pins. Releases use a runtime; development or changed exporters need a JDK.
 compile-exporters builds and validates a release bundle from the already imported pinned jars.
+check-exporters validates the shipped exporters/ against this preparer's own sources and the
+pinned inputs alone (no Minecraft files, no Java): exit 0 with `key classes`, else 1 with why.
 The resources go to <root>/.local/horizon-client/<version>, or --output; pass that to
 horizon-client --resources. Exit codes: 0 done, 1 failed (or --check found gaps), 2 a refused
 command line (docs/api/launch.md).
@@ -111,7 +114,10 @@ fn main() -> ExitCode {
     let assets = args.next_if(|a| {
         matches!(
             a.to_str(),
-            Some("sounds" | "panorama" | "fonts" | "packs" | "languages" | "compile-exporters")
+            Some(
+                "sounds" | "panorama" | "fonts" | "packs" | "languages" | "compile-exporters"
+                    | "check-exporters"
+            )
         )
     });
     while let Some(arg) = args.next() {
@@ -241,6 +247,9 @@ fn main() -> ExitCode {
     let result = match assets.as_deref().and_then(|a| a.to_str()) {
         Some("compile-exporters") => horizon_prepare::compile_exporters(&options, &log)
             .inspect(|dir| log(&dir.display().to_string())),
+        Some("check-exporters") => horizon_prepare::check_exporters(&options.root)
+            .inspect(|report| log(&format!("exporters {report}")))
+            .map(|_| std::path::PathBuf::new()),
         Some(kind @ ("sounds" | "panorama" | "fonts" | "packs" | "languages")) => {
             horizon_prepare::add_assets(
                 kind,
