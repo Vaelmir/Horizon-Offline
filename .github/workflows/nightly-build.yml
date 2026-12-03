@@ -70,6 +70,15 @@ on:
         description: Past the day's cap of 12 builds (the train, for a release-now pull request or a forced run)
         type: boolean
         default: false
+      platforms:
+        # A reduced build for a fork that lacks a platform's runner (say "windows-x64"): game-build
+        # omits the legs it names, and the SDK chain is skipped, so nothing queues on a label nobody
+        # serves. The smoke gate is NOT relaxed: a reduced Nightly still needs smoke evidence from a
+        # runner that holds the game's own Minecraft, and require-sdk is skipped with a loud warning.
+        # Empty (the default) is the full pipeline, exactly as before.
+        description: Optional subset of game platforms, e.g. "windows-x64"; empty builds all
+        type: string
+        default: ''
 permissions:
   contents: read
 concurrency:
@@ -118,6 +127,16 @@ jobs:
           NIGHTLY_OFF_MAIN: ${{ inputs.off_main }}
           NIGHTLY_URGENT: ${{ inputs.urgent }}
         run: |
+          # Production provenance: a real Nightly is built only from main, and only from the exact
+          # commit this run started on (the approved main head). An explicit `base` that is not that
+          # commit is refused here, before anything is built; the sign and publish jobs re-check the
+          # same policy independently. Dry runs keep their flexibility (any ref, any base).
+          if [[ "$DRY_RUN" != true ]]; then
+            [[ "$GITHUB_REF" == "refs/heads/main" ]] || {
+              echo "::error::a real Nightly can only be built from main (got '$GITHUB_REF')" >&2; exit 1; }
+            [[ -z "$NIGHTLY_BASE" || "$NIGHTLY_BASE" == "$GITHUB_SHA" ]] || {
+              echo "::error::a real Nightly must build the approved main commit: base '$NIGHTLY_BASE' is not this run's commit ($GITHUB_SHA)" >&2; exit 1; }
+          fi
           python3 tools/ci/nightly.py pick ${FORCE:+--force} | tee -a "$GITHUB_STEP_SUMMARY"
           { echo; cat nightly-notes.md; } >> "$GITHUB_STEP_SUMMARY"
       - name: Old nightly/build-* branches deleted (scheduled runs only)
@@ -156,10 +175,14 @@ jobs:
       nightly: ${{ needs.pick.outputs.nightly }}
       developer_id: false
       trusted: false  # it can hold unreviewed pull requests: their own cache key, never saved, not the release runner
+      platforms: ${{ inputs.platforms }}
 
   sdk:
     needs: pick
-    if: needs.pick.outputs.build == 'true'
+    # The SDK rides with a full build only: a reduced `platforms` build ships no sdk.json (its game
+    # assets, hashes and require-sdk gate are the full mode's), and the SDK's own legs stay broken
+    # where its runner is missing rather than holding the Nightly.
+    if: needs.pick.outputs.build == 'true' && inputs.platforms == ''
     uses: ./.github/workflows/prebuilt-game-build.yml
     with:
       commit: ${{ needs.pick.outputs.sha }}
@@ -167,7 +190,7 @@ jobs:
 
   sdk-publish:
     needs: [pick, build, sdk]
-    if: needs.sdk.outputs.needed == 'true'
+    if: inputs.platforms == '' && needs.sdk.outputs.needed == 'true'
     permissions:
       contents: write
       actions: read
@@ -184,8 +207,11 @@ jobs:
 
   sdk-index:
     needs: [pick, sdk, sdk-publish]
+    # Full mode only: a reduced build has no SDK index to sign, and `sign`/`publish` proceed with it
+    # intentionally skipped (their own `if`s name that combination).
     if: >-
-      always() && needs.pick.outputs.build == 'true' && needs.sdk.result == 'success' &&
+      always() && needs.pick.outputs.build == 'true' && inputs.platforms == '' &&
+      needs.sdk.result == 'success' &&
       (needs.sdk-publish.result == 'success' || needs.sdk-publish.result == 'skipped')
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -219,12 +245,83 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  readiness:
+    # Production signing may not touch the release environment until the build's own smoke evidence
+    # exists and says the client drew a world. The report is validated here — presence, schema and
+    # the 1500-frame world criteria — before `sign` may run at all, so an absent or invalid report
+    # prevents production signing, not merely publication. A reduced `platforms` build's runner
+    # holds no Minecraft: its dry run signs with the throwaway key and no smoke report (ready, with
+    # a warning), while a real reduced run without that evidence stops here. The validator is main's
+    # own tools/ci/validate_smoke.py, never the built commit's. publish re-checks the evidence
+    # independently with its own download and the release-train gate.
+    needs: [pick, build]
+    if: needs.pick.outputs.build == 'true' && needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      ready: ${{ steps.gate.outputs.ready }}
+      smoke: ${{ steps.gate.outputs.smoke }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: tools/ci/validate_smoke.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.platforms == ''
+        with:
+          name: smoke-test.json
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.platforms != ''
+        with:
+          pattern: smoke-test.json
+          path: dist
+          merge-multiple: true
+          if-no-files-found: ignore
+      - id: gate
+        env:
+          DRY_RUN: ${{ needs.pick.outputs.dry_run }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          # Full mode: the named download above already hard-fails when the report is missing. Reduced
+          # mode: absence is a dry-run's ephemeral exception and a real run's refusal.
+          if [[ ! -f dist/smoke-test.json ]]; then
+            if [[ "$DRY_RUN" == true ]]; then
+              echo "::warning::no smoke evidence in this reduced dry run: signing proceeds with the throwaway key, and nothing would be published"
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              echo "smoke=no" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::error::no smoke evidence: production signing is refused until a runner that holds the game's own Minecraft has run the 1500-frame smoke (platforms='$PLATFORMS')" >&2
+            exit 1
+          fi
+          python3 tools/ci/validate_smoke.py dist/smoke-test.json
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+          echo "smoke=yes" >> "$GITHUB_OUTPUT"
+
   sign:
-    needs: [pick, build, sdk-index]
+    needs: [pick, build, sdk-index, readiness]
+    # The SDK index is required in the full matrix. A reduced `platforms` build ships no sdk.json and
+    # leaves sdk-index intentionally skipped: signing proceeds without it, loudly. In the full mode a
+    # failed or skipped sdk-index still holds signing, exactly as before. Signing of any kind also
+    # requires the smoke-readiness gate: a real run whose smoke evidence is absent or invalid never
+    # enters the release environment. And only main can be production-signed: a real run must run on
+    # refs/heads/main and build the exact commit the run started on — any other ref, tag, branch or
+    # `base` stays a dry run with the throwaway key. The environment and key mappings below repeat
+    # the same policy, so weakening the condition alone cannot map the production key.
+    if: >-
+      always() && needs.pick.outputs.build == 'true' && needs.build.result == 'success' &&
+      needs.readiness.result == 'success' && needs.readiness.outputs.ready == 'true' &&
+      (needs.sdk-index.result == 'success' ||
+       (inputs.platforms != '' && needs.sdk-index.result == 'skipped')) &&
+      (needs.pick.outputs.dry_run == 'true' ||
+       (github.ref == 'refs/heads/main' && needs.pick.outputs.sha == github.sha))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The key's only job: main's sign_release.sh hashes the archives and signs with the runner's OpenSSL.
-    environment: ${{ needs.pick.outputs.dry_run != 'true' && 'release' || '' }}
+    environment: ${{ (needs.pick.outputs.dry_run != 'true' && github.ref == 'refs/heads/main') && 'release' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -237,6 +334,7 @@ jobs:
           pattern: horizon-*
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.sdk-index.result == 'success'
         with:
           name: sdk-index
           path: dist
@@ -245,10 +343,11 @@ jobs:
         # nightly-<date>-<commit>, the version the release title names, which current launchers and servers
         # require (docs/security.md, "Nightly signatures"). The publish step titles the release from the same values.
         env:
-          RELEASE_SIGNING_KEY: ${{ needs.pick.outputs.dry_run != 'true' && secrets.RELEASE_SIGNING_KEY || '' }}
-          RELEASE_SIGNING_KEY_NEXT: ${{ needs.pick.outputs.dry_run != 'true' && secrets.RELEASE_SIGNING_KEY_NEXT || '' }}
+          RELEASE_SIGNING_KEY: ${{ (needs.pick.outputs.dry_run != 'true' && github.ref == 'refs/heads/main') && secrets.RELEASE_SIGNING_KEY || '' }}
+          RELEASE_SIGNING_KEY_NEXT: ${{ (needs.pick.outputs.dry_run != 'true' && github.ref == 'refs/heads/main') && secrets.RELEASE_SIGNING_KEY_NEXT || '' }}
           EPHEMERAL: ${{ needs.pick.outputs.dry_run == 'true' && 'yes' || '' }}
           ALSO_FOR: nightly-${{ needs.pick.outputs.date }}-${{ needs.pick.outputs.short }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           # Windows ARM64's build may fail without holding the Nightly (game-build.yml): then it is left out.
           arm64=(); if [[ -f dist/horizon-windows-arm64.zip ]]; then arm64=(dist/horizon-windows-arm64.zip)
@@ -259,10 +358,38 @@ jobs:
           # lost after its leg passed, and for the day that leg is made optional again.
           intel=(); if [[ -f dist/horizon-macos-x64.zip ]]; then intel=(dist/horizon-macos-x64.zip)
           else echo "::warning::horizon-macos-x64.zip is missing: SHA256SUMS goes out without it"; fi
-          bash tools/ci/sign_release.sh nightly dist/horizon-linux-x86_64.tar.gz dist/horizon-windows-x64.zip \
+          # Apple Silicon's archive is required in the full matrix (a failed mac leg fails the build). A reduced
+          # `platforms` build omits the legs it did not run, so its absence is a warning there.
+          macarm=(); if [[ -f dist/horizon-macos-arm64.zip ]]; then macarm=(dist/horizon-macos-arm64.zip)
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::horizon-macos-arm64.zip is missing: SHA256SUMS goes out without it (platforms='$PLATFORMS')" >&2
+          else
+            echo "::error::dist/horizon-macos-arm64.zip is missing" >&2; exit 1
+          fi
+          # The SDK index rides in SHA256SUMS in the full matrix; a reduced build ships without one.
+          sdk=(); if [[ -f dist/sdk.json ]]; then sdk=(dist/sdk.json)
+          elif [[ -z "$PLATFORMS" ]]; then
+            echo "::error::dist/sdk.json is missing" >&2; exit 1
+          else
+            echo "::warning::sdk.json is missing: SHA256SUMS goes out without it (platforms='$PLATFORMS')" >&2
+          fi
+          # Linux and its server are full-matrix archives: required there, omitted by a reduced build.
+          lin=(); if [[ -f dist/horizon-linux-x86_64.tar.gz ]]; then lin=(dist/horizon-linux-x86_64.tar.gz)
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::horizon-linux-x86_64.tar.gz is missing: SHA256SUMS goes out without it (platforms='$PLATFORMS')" >&2
+          else
+            echo "::error::dist/horizon-linux-x86_64.tar.gz is missing" >&2; exit 1
+          fi
+          srv=(); if [[ -f dist/horizon-server-linux-x86_64.tar.gz ]]; then srv=(dist/horizon-server-linux-x86_64.tar.gz)
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::horizon-server-linux-x86_64.tar.gz is missing: SHA256SUMS goes out without it (platforms='$PLATFORMS')" >&2
+          else
+            echo "::error::dist/horizon-server-linux-x86_64.tar.gz is missing" >&2; exit 1
+          fi
+          bash tools/ci/sign_release.sh nightly ${lin[@]+"${lin[@]}"} dist/horizon-windows-x64.zip \
             ${arm64[@]+"${arm64[@]}"} ${musl[@]+"${musl[@]}"} \
-            dist/horizon-macos-arm64.zip ${intel[@]+"${intel[@]}"} dist/horizon-server-linux-x86_64.tar.gz \
-            dist/horizon-source.tar.gz dist/sdk.json
+            ${macarm[@]+"${macarm[@]}"} ${intel[@]+"${intel[@]}"} ${srv[@]+"${srv[@]}"} \
+            dist/horizon-source.tar.gz ${sdk[@]+"${sdk[@]}"}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: signature
@@ -277,7 +404,21 @@ jobs:
           retention-days: 3
 
   publish:
-    needs: [pick, build, sdk-index, sign]
+    needs: [pick, build, sdk-index, sign, readiness]
+    # Same rule as `sign`: the SDK index is required in the full matrix; a reduced `platforms` build
+    # proceeds with it intentionally skipped. A failed sdk-index still holds publication everywhere.
+    # Publication also re-requires the smoke-readiness gate and revalidates the evidence itself with
+    # its own download and the release-train gate below: readiness passing once is not trusted twice.
+    # And the same production provenance: only a main-ref run that built this run's own commit may
+    # publish (a dry run never publishes at all).
+    if: >-
+      always() && needs.pick.outputs.build == 'true' && needs.build.result == 'success' &&
+      needs.readiness.result == 'success' && needs.readiness.outputs.ready == 'true' &&
+      needs.sign.result == 'success' &&
+      (needs.sdk-index.result == 'success' ||
+       (inputs.platforms != '' && needs.sdk-index.result == 'skipped')) &&
+      (needs.pick.outputs.dry_run == 'true' ||
+       (github.ref == 'refs/heads/main' && needs.pick.outputs.sha == github.sha))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -293,6 +434,7 @@ jobs:
           merge-multiple: true
           pattern: horizon-*
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: inputs.platforms == ''
         with:
           name: smoke-test.json
           path: dist
@@ -305,6 +447,7 @@ jobs:
           name: signature
           path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.sdk-index.result == 'success'
         with:
           name: sdk-index
           path: dist
@@ -327,10 +470,22 @@ jobs:
       - name: Ready to publish (the smoke test drew a world, no release-blocker is open)
         # Right before publishing, as for a release: an issue labelled while the builds ran still holds it. A dry run
         # only reports what a real run would do (that is how a blocker's fix is tried).
+        #
+        # The smoke gate is never relaxed: smoke-test.json exists only where a runner holds the game's own
+        # Minecraft (game-build.yml), and a reduced `platforms` build without that evidence stops here — a dry
+        # run reports it, a real run refuses to publish. The first public Nightly must not be the first time
+        # anyone learns the client cannot render a world.
         env:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: ${{ needs.pick.outputs.dry_run }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
+          if [[ -n "$PLATFORMS" && ! -f dist/smoke-test.json ]]; then
+            echo "::error::smoke evidence is missing: a reduced Nightly still requires an independently verified smoke run (a runner that holds the game's own Minecraft), or an explicitly approved exception" >&2
+            [[ "$DRY_RUN" == true ]] || exit 1
+            echo "::warning::A real run would publish nothing"
+            exit 0
+          fi
           if ! python3 tools/release_train.py gate --kind game --smoke dist/smoke-test.json --blockers; then
             [[ "$DRY_RUN" == true ]] || { echo "::error::Nothing published"; exit 1; }
             echo "::warning::A real run would publish nothing"
@@ -343,9 +498,19 @@ jobs:
           SHORT: ${{ needs.pick.outputs.short }}
           DATE: ${{ needs.pick.outputs.date }}
           SOURCE_TAG: ${{ needs.pick.outputs.source_tag }}
+          PLATFORMS: ${{ inputs.platforms }}
         run: |
           set -euo pipefail
-          python3 tools/ci/nightly.py require-sdk "$SHA"
+          # The SDK index pins the game release in the full matrix. A reduced `platforms` build ships
+          # no sdk.json (its SDK legs did not run), so the pin is skipped there, loudly: the reduced
+          # Nightly carries no native-mod SDK claim.
+          if [[ -f dist/sdk.json ]]; then
+            python3 tools/ci/nightly.py require-sdk "$SHA"
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::platforms='$PLATFORMS': no SDK index was built for this commit; publishing without the native-mod SDK pin"
+          else
+            echo "::error::dist/sdk.json is missing in the full matrix" >&2; exit 1
+          fi
           python3 tools/ci/nightly.py rotate
           signature=(); [[ -f dist/SHA256SUMS.sig ]] && signature=(dist/SHA256SUMS.sig)
           [[ -f dist/SHA256SUMS.v2.sig ]] && signature+=(dist/SHA256SUMS.v2.sig)
@@ -373,20 +538,49 @@ jobs:
           else
             echo "::warning::horizon-macos-x64.zip is missing: the Nightly goes out without it (Intel Macs keep their build)"
           fi
+          # Apple Silicon's archive: required in the full matrix (a failed mac leg fails the build); a reduced
+          # `platforms` build omits the legs it did not run.
+          macarm=()
+          if [[ -f dist/horizon-macos-arm64.zip ]]; then
+            macarm=("dist/horizon-macos-arm64.zip#Game files the launcher installs (Nightly): macOS on Apple Silicon (horizon-macos-arm64.zip)")
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::horizon-macos-arm64.zip is missing: the Nightly goes out without it (platforms='$PLATFORMS')"
+          else
+            echo "::error::dist/horizon-macos-arm64.zip is missing" >&2; exit 1
+          fi
+          # Linux and its server: full-matrix archives, omitted by a reduced build with a warning.
+          lin=(); srv=()
+          if [[ -f dist/horizon-linux-x86_64.tar.gz ]]; then
+            lin=("dist/horizon-linux-x86_64.tar.gz#Game files the launcher installs (Nightly): Linux (horizon-linux-x86_64.tar.gz)")
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::horizon-linux-x86_64.tar.gz is missing: the Nightly goes out without it (platforms='$PLATFORMS')"
+          else
+            echo "::error::dist/horizon-linux-x86_64.tar.gz is missing" >&2; exit 1
+          fi
+          if [[ -f dist/horizon-server-linux-x86_64.tar.gz ]]; then
+            srv=("dist/horizon-server-linux-x86_64.tar.gz#Nightly dedicated server for Linux (horizon-server-linux-x86_64.tar.gz)")
+          elif [[ -n "$PLATFORMS" ]]; then
+            echo "::warning::horizon-server-linux-x86_64.tar.gz is missing: the Nightly goes out without it (platforms='$PLATFORMS')"
+          else
+            echo "::error::dist/horizon-server-linux-x86_64.tar.gz is missing" >&2; exit 1
+          fi
+          # The SDK index and the smoke report ride with a full-matrix release; a reduced build carries
+          # neither (the smoke gate above already refused a reduced run without smoke evidence).
+          sdkasset=(); [[ -f dist/sdk.json ]] && sdkasset=(dist/sdk.json)
+          smoke=(); [[ -f dist/smoke-test.json ]] && smoke=(dist/smoke-test.json)
           # A pre-release, never GitHub's latest: the latest stays the last vX.Y.Z, which launchers and servers from
           # before the Nightly-only switch keep (they don't read Nightlies).
-          python3 tools/ci/nightly.py require-sdk "$SHA"
           gh release create nightly --prerelease --latest=false --target "$SHA" \
-            --title "Nightly $DATE · ${SHA:0:7}" --notes-file dist/nightly-notes.md \
-            "dist/horizon-linux-x86_64.tar.gz#Game files the launcher installs (Nightly): Linux (horizon-linux-x86_64.tar.gz)" \
+            --title "Nightly $DATE Â· ${SHA:0:7}" --notes-file dist/nightly-notes.md \
+            "${lin[@]}" \
             ${musl[@]+"${musl[@]}"} \
             "dist/horizon-windows-x64.zip#Game files the launcher installs (Nightly): Windows (horizon-windows-x64.zip)" \
             ${arm64[@]+"${arm64[@]}"} \
-            "dist/horizon-macos-arm64.zip#Game files the launcher installs (Nightly): macOS on Apple Silicon (horizon-macos-arm64.zip)" \
+            ${macarm[@]+"${macarm[@]}"} \
             ${intel[@]+"${intel[@]}"} \
-            "dist/horizon-server-linux-x86_64.tar.gz#Nightly dedicated server for Linux (horizon-server-linux-x86_64.tar.gz)" \
+            ${srv[@]+"${srv[@]}"} \
             "dist/horizon-source.tar.gz#Source of this Nightly, commit ${SHA:0:7} (horizon-source.tar.gz; kept for good as the tag $SOURCE_TAG)" \
-            dist/sdk.json dist/SHA256SUMS "${signature[@]}" dist/smoke-test.json
+            dist/SHA256SUMS "${signature[@]}" ${sdkasset[@]+"${sdkasset[@]}"} ${smoke[@]+"${smoke[@]}"}
           python3 tools/ci/nightly.py keep-source "$SHA" "$DATE"
           python3 tools/ci/nightly.py prune --days 7
       - name: Dry run, the nightly that would be published
@@ -397,7 +591,7 @@ jobs:
 
   answer:
     # Tells the thread that asked for this build how it ended. A conflict `pick` already explained there.
-    needs: [pick, build, sdk, sdk-publish, sdk-index, sign, publish]
+    needs: [pick, build, sdk, sdk-publish, sdk-index, readiness, sign, publish]
     if: always() && inputs.issue != '' && needs.pick.result == 'success'
     # One comment, no checkout and no secret: one of our small runners (label horizon-light, docs/ci-runners.md).
     runs-on: ${{ vars.SELF_HOSTED_CI != 'off' && fromJSON('["self-hosted", "linux", "horizon-light"]') || 'blacksmith-2vcpu-ubuntu-2404' }}
@@ -430,7 +624,7 @@ jobs:
     # A dry run's own nightly/dry-run-<run id>-<attempt> branch goes when the run ends, failed or cancelled too: that
     # exact name, which `pick` reports right after pushing it, and only if it carries this run's id. Never in a real
     # run, and never a pattern.
-    needs: [pick, build, sdk, sdk-publish, sdk-index, sign, publish, answer]
+    needs: [pick, build, sdk, sdk-publish, sdk-index, readiness, sign, publish, answer]
     if: always() && needs.pick.outputs.dry_run == 'true' && needs.pick.outputs.pushed != ''
     runs-on: ubuntu-latest
     timeout-minutes: 5

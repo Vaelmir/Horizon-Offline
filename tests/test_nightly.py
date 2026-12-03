@@ -19,6 +19,7 @@ from tests.test_ci_concurrency import yaml
 
 NOW = "2026-10-28T12:00:00+00:00"
 PATTERNS = ns.guarded_patterns((Path(__file__).resolve().parents[1] / ".github/CODEOWNERS").read_text())
+GAME_MATRIX = json.loads((Path(__file__).resolve().parents[1] / "tools/ci/game_matrix.json").read_text())
 
 
 def pr(n, head="h", state="open", files=("crates/horizon-world/src/lib.rs",), base="main"):
@@ -210,13 +211,29 @@ def polytone_gate_bypasses(game, nightly_build):
     problems = []
     job = game["jobs"]["polytone-windows"]
     for where, part in [("job", job), *((f"step {i}", step) for i, step in enumerate(job["steps"]))]:
-        problems += [f"polytone-windows {where}: {key}" for key in ("if", "continue-on-error") if key in part]
+        problems += [f"polytone-windows {where}: {key}" for key in ("continue-on-error",) if key in part]
+        if "if" in part:
+            condition = "".join(str(part["if"]).split())
+            # A reduced `platforms` build may skip the Windows-only tests by name; the full pipeline
+            # (empty `platforms`) must still run them, and nothing may let a failure pass.
+            if "inputs.platforms==''" not in condition or any(
+                    status in condition for status in ("always()", "cancelled()", "failure()")):
+                problems.append(f"polytone-windows {where}: if")
     for name in ("sign", "publish", "sdk-publish"):
         gate = nightly_build["jobs"][name]
         if "build" not in gate["needs"]:
             problems.append(f"{name} doesn't need build")
         condition = "".join(str(gate.get("if", "")).split())
-        problems += [f"{name} runs on {status}" for status in ("always()", "cancelled()", "failure()") if status in condition]
+        # The game-release chain must require the build's own success: a failed or skipped build
+        # holds sign and publish back. The `always()` a reduced build's intentionally-skipped
+        # sdk-index calls for is safe only while that success is still required by the same
+        # condition. sdk-publish is independent of the game build (upstream semantics): its guard
+        # is merely that it may not run on a build failure.
+        if name in ("sign", "publish") and "needs.build.result=='success'" not in condition:
+            problems.append(f"{name} runs without requiring the build to succeed")
+        if name == "publish" and "needs.sign.result=='success'" not in condition:
+            problems.append(f"{name} runs without requiring signing to succeed")
+        problems += [f"{name} runs on {status}" for status in ("cancelled()", "failure()") if status in condition]
     return problems
 
 
@@ -280,8 +297,11 @@ def machine_cache_problems(workflow):
         def problem(text):
             found.append((name, text))
         env = job.get("env", {})
-        mac_rustflags = any(entry.get("mac") and "rustflags" in entry
-                            for entry in job.get("strategy", {}).get("matrix", {}).get("include", []))
+        matrix = job.get("strategy", {}).get("matrix", {})
+        # The matrix is data-driven (tools/ci/game_matrix.json, filtered by `plan`): a fromJSON
+        # expression stands for exactly the entries the file holds.
+        include = GAME_MATRIX["include"] if isinstance(matrix, str) else matrix.get("include", [])
+        mac_rustflags = any(entry.get("mac") and "rustflags" in entry for entry in include)
         for key in ("RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"):
             if env.get(key) != "":
                 problem(f"job env {key} is not ''")
@@ -359,9 +379,10 @@ class UntrustedBuildTests(unittest.TestCase):
     def test_an_untrusted_build_never_runs_on_the_release_runner(self):
         runs_on = [line for line in self.game.splitlines() if "runs-on:" in line]
         self.assertEqual(len(runs_on), 4)
-        # The host-independent wasm member and the Polytone tests run on credential-free hosted runners.
+        # The host-independent wasm member, the matrix plan and the Polytone tests run on
+        # credential-free hosted runners.
         hosted = [line for line in runs_on if line.strip() in ("runs-on: ubuntu-22.04", "runs-on: windows-latest")]
-        self.assertEqual(len(hosted), 2)
+        self.assertEqual(len(hosted), 3)
         # The nightly's own runner: never the release runner, and never behind pull requests' parity queue.
         nightly_runner = "fromJSON('[\"self-hosted\", \"macOS\", \"horizon-nightly\"]')"
         for line in runs_on:
@@ -405,7 +426,7 @@ class UntrustedBuildTests(unittest.TestCase):
         covered = {job for job, _ in machine_cache_problems(
             {"jobs": {name: {**job, "steps": job["steps"][:1] + [{"run": "cargo build"}]}
                       for name, job in game["jobs"].items() if "steps" in job}})}
-        self.assertLessEqual({"exporters", "build"}, covered)
+        self.assertLessEqual({"build"}, covered)
         # No caller can switch the protections off: none of them reads an input, and callers pass only declared ones.
         inputs = set(game[True]["workflow_call"]["inputs"])
         for path in sorted(WORKFLOWS.glob("*.yml")):
@@ -463,16 +484,19 @@ class UntrustedBuildTests(unittest.TestCase):
             "export of a family name": lambda job: later(job).update(run="export CARGO_REGISTRIES_X_TOKEN\ncargo build"),
             "declare -x": lambda job: later(job).update(run="declare -x RUSTC=/x\ncargo build"),
         }
-        for name in ("exporters", "build"):
+        for name in ("build",):
             for label, change in breaks.items():
                 with self.subTest(job=name, change=label):
                     mutated = copy.deepcopy(game)
                     change(mutated["jobs"][name])
                     self.assertIn(name, {job for job, _ in machine_cache_problems(mutated)})
+        # A mac leg given its own rustflags would make the blanket job-env RUSTFLAGS a problem: the
+        # audit reads the matrix data (tools/ci/game_matrix.json), so the mutation happens there.
         mutated = copy.deepcopy(game)
-        mac = next(entry for entry in mutated["jobs"]["build"]["strategy"]["matrix"]["include"] if entry.get("mac"))
-        mac["rustflags"] = "-C x"
-        self.assertEqual({job for job, _ in machine_cache_problems(mutated)}, {"build"})
+        mutated_data = copy.deepcopy(GAME_MATRIX)
+        next(entry for entry in mutated_data["include"] if entry.get("mac"))["rustflags"] = "-C x"
+        with mock.patch.object(sys.modules[type(self).__module__], "GAME_MATRIX", mutated_data):
+            self.assertEqual({job for job, _ in machine_cache_problems(mutated)}, {"build"})
         for new in ({"runs-on": ["self-hosted", "macOS"], "steps": [{"run": "bash tools/ci/runner-env.sh"}]},
                     {"runs-on": "${{ vars.MAC_RUNNER }}", "steps": [{"run": "cargo build"}]}):
             mutated = copy.deepcopy(game)
@@ -547,6 +571,211 @@ class UntrustedBuildTests(unittest.TestCase):
                 if expected == 0:
                     self.assertTrue(result.stdout.endswith(cargo_isolation.CLEAN + "\n"))
                     self.assertIn("CARGO_HOME=", (runner_temp / "github-env").read_text())
+
+
+class ReadinessGateTests(unittest.TestCase):
+    """Production signing never reaches the `release` environment without smoke evidence that says the
+    client drew a world: `readiness` validates the report before `sign` may run, and `publish`
+    re-requires readiness and revalidates the evidence itself."""
+
+    def setUp(self):
+        self.game = yaml.safe_load((WORKFLOWS / "game-build.yml").read_text())
+        self.nightly_text = (WORKFLOWS / "nightly-build.yml").read_text()
+        self.nightly = yaml.safe_load(self.nightly_text)
+        self.readiness = self.nightly["jobs"]["readiness"]
+        self.sign = self.nightly["jobs"]["sign"]
+        self.publish = self.nightly["jobs"]["publish"]
+
+    def condition(self, job):
+        return "".join(str(job.get("if", "")).split())
+
+    def test_readiness_runs_after_a_successful_build_and_before_signing(self):
+        self.assertEqual(self.readiness["needs"], ["pick", "build"])
+        self.assertEqual(
+            self.condition(self.readiness),
+            "needs.pick.outputs.build=='true'&&needs.build.result=='success'")
+        self.assertIn("readiness", self.sign["needs"])
+        sign_condition = self.condition(self.sign)
+        self.assertIn("needs.readiness.result=='success'", sign_condition)
+        self.assertIn("needs.readiness.outputs.ready=='true'", sign_condition)
+        self.assertLess(self.nightly_text.index("readiness:"), self.nightly_text.index("\n  sign:"))
+
+    def test_real_signing_needs_smoke_evidence_dry_run_does_not(self):
+        # The full mode's named download stays hard: a missing report fails readiness there.
+        full = [s for s in self.readiness["steps"] if isinstance(s, dict)
+                and "download-artifact" in str(s.get("uses", ""))
+                and s.get("with", {}).get("name") == "smoke-test.json"]
+        self.assertEqual(len(full), 1)
+        self.assertNotIn("if-no-files-found", full[0].get("with", {}))
+        # The reduced mode tolerates an absent report only to let a dry run sign with the throwaway key.
+        reduced = [s for s in self.readiness["steps"] if isinstance(s, dict)
+                   and "download-artifact" in str(s.get("uses", ""))
+                   and s.get("with", {}).get("pattern") == "smoke-test.json"]
+        self.assertEqual(len(reduced), 1)
+        self.assertEqual(reduced[0]["with"].get("if-no-files-found"), "ignore")
+        self.assertEqual(reduced[0].get("if"), "inputs.platforms != ''")
+        gate = [s for s in self.readiness["steps"] if isinstance(s, dict) and s.get("id") == "gate"][0]["run"]
+        self.assertIn('[[ "$DRY_RUN" == true ]]', gate)
+        self.assertIn("ready=true", gate)
+        self.assertIn("throwaway key", gate)
+        # A real run without the report is refused before any key is mapped.
+        self.assertIn("production signing is refused", gate)
+        refused = gate.index("production signing is refused")
+        self.assertEqual(gate.count("exit 1", 0, refused), 0)
+        self.assertIn("exit 1", gate[refused:])
+
+    def test_sign_and_publish_require_readiness(self):
+        sign_condition = self.condition(self.sign)
+        publish_condition = self.condition(self.publish)
+        for name, condition in (("sign", sign_condition), ("publish", publish_condition)):
+            self.assertIn("needs.readiness.result=='success'", condition, name)
+            self.assertIn("needs.readiness.outputs.ready=='true'", condition, name)
+        self.assertIn("needs.sign.result=='success'", publish_condition)
+        self.assertIn("readiness", self.publish["needs"])
+
+    def test_publish_revalidates_the_smoke_evidence_itself(self):
+        # Its own download and the release-train gate, not merely readiness's verdict.
+        full = [s for s in self.publish["steps"] if isinstance(s, dict)
+                and "download-artifact" in str(s.get("uses", ""))
+                and s.get("with", {}).get("name") == "smoke-test.json"]
+        self.assertEqual(len(full), 1)
+        self.assertEqual(full[0].get("if"), "inputs.platforms == ''")
+        gate = [s for s in self.publish["steps"] if isinstance(s, dict)
+                and s.get("name", "").startswith("Ready to publish")][0]["run"]
+        self.assertIn("--smoke dist/smoke-test.json", gate)
+        self.assertIn("smoke evidence is missing", gate)
+
+    def test_full_mode_keeps_its_requirements(self):
+        # sdk-index still required in the full mode; a failed one holds signing and publication.
+        # The intentional skip is the ONLY reduced-mode relaxation: an sdk-index failure must never
+        # be admitted, in either mode.
+        for name in ("sign", "publish"):
+            condition = self.condition(self.nightly["jobs"][name])
+            self.assertIn("needs.sdk-index.result=='success'", condition, name)
+            self.assertIn("(inputs.platforms!=''&&needs.sdk-index.result=='skipped')", condition, name)
+            self.assertNotIn("needs.sdk-index.result=='failure'", condition, name)
+
+    def test_the_nightly_attaches_only_what_it_signed(self):
+        # Every dist/ file the publish step attaches must be one the sign step hashed into
+        # SHA256SUMS, or the documented unsigned evidence artifact; the launcher installs nothing
+        # it cannot verify against the signed manifest.
+        sign_run = [s for s in self.nightly["jobs"]["sign"]["steps"] if isinstance(s, dict)
+                    and "sign_release.sh" in str(s.get("run", ""))][0]["run"]
+        signed = {token for token in sign_run.replace("\n", " ").split() if token.startswith("dist/")}
+        signed |= {"dist/SHA256SUMS", "dist/SHA256SUMS.sig", "dist/SHA256SUMS.v2.sig",
+                   "dist/smoke-test.json"}  # SHA256SUMS* are signed-adjacent; the smoke report is the
+        # documented unsigned evidence attachment.
+        unsigned_evidence = {"dist/smoke-test.json", "dist/nightly-notes.md"}
+        publish_run = [s for s in self.publish["steps"] if isinstance(s, dict)
+                       and s.get("name") == "Publish as the `nightly` pre-release"][0]["run"]
+        attached = []
+        for line in publish_run.split("\n"):
+            for token in line.replace('"', " ").split():
+                if token.startswith("dist/"):
+                    attached.append(token.split("#")[0])
+        for token in attached:
+            self.assertIn(token, signed | unsigned_evidence, token)
+
+    def test_the_committed_matrix_keeps_the_windows_leg(self):
+        # A data-file edit that drops Windows x64 would silently shrink the full matrix: the plan
+        # job refuses an empty filter, and the sign step errors on the missing archive — both after
+        # expensive CI work. Pin the leg here so it fails before any run.
+        names = {entry["name"] for entry in GAME_MATRIX["include"]}
+        self.assertIn("windows", names)
+        self.assertEqual({"linux", "linux-musl", "windows", "windows-arm64", "macos", "macos-x64"}, names)
+
+    def test_production_key_is_isolated_from_dry_runs(self):
+        # The environment and both key mappings are keyed on the dry-run flag AND the production
+        # provenance (main ref, this run's own commit), which readiness never changes: a readiness
+        # pass cannot summon the production key into a dry-run job or an off-main run.
+        production = ("${{ (needs.pick.outputs.dry_run != 'true' && "
+                      "github.ref == 'refs/heads/main') && 'release' || '' }}")
+        self.assertEqual(self.sign["environment"], production)
+        for key in ("RELEASE_SIGNING_KEY", "RELEASE_SIGNING_KEY_NEXT"):
+            self.assertIn(f"{key}: ${{{{ (needs.pick.outputs.dry_run != 'true' && "
+                          f"github.ref == 'refs/heads/main') && secrets.{key} || '' }}}}",
+                          self.nightly_text)
+
+    def test_production_signing_requires_main_ref_and_own_commit(self):
+        # A real run signs only when it runs on refs/heads/main and built this run's own commit;
+        # any other ref, tag, branch or explicit base stays out of production. Dry runs are exempt
+        # (they never touch production material anyway).
+        for name in ("sign", "publish"):
+            condition = self.condition(self.nightly["jobs"][name])
+            self.assertIn("(needs.pick.outputs.dry_run=='true'||"
+                          "(github.ref=='refs/heads/main'&&needs.pick.outputs.sha==github.sha))",
+                          condition, name)
+            self.assertIn("needs.pick.outputs.sha==github.sha", condition, name)
+
+    def test_off_main_dispatches_are_always_dry_runs(self):
+        # The mode step forces a hand-started off-main run to be a dry run, and the pick step
+        # refuses a real run whose explicit base is not the run's own commit.
+        mode = [s for s in self.nightly["jobs"]["pick"]["steps"] if isinstance(s, dict)
+                and s.get("id") == "mode"][0]["run"]
+        self.assertIn("github.ref != 'refs/heads/main'", mode)
+        pick = [s for s in self.nightly["jobs"]["pick"]["steps"] if isinstance(s, dict)
+                and s.get("id") == "pick"][0]["run"]
+        self.assertIn("a real Nightly can only be built from main", pick)
+        self.assertIn("must build the approved main commit", pick)
+
+    def test_platform_selection_fails_closed(self):
+        plan = self.game["jobs"]["plan"]["steps"][-1]["run"]
+        self.assertIn("unknown platforms", plan)
+        self.assertIn("left no build legs", plan)
+
+
+class ValidateSmokeTests(unittest.TestCase):
+    """The readiness validator accepts exactly the reports the smoke step itself accepts."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.script = Path(__file__).resolve().parents[1] / "tools/ci/validate_smoke.py"
+
+    def report(self, **overrides):
+        report = {"error": None, "frames": 1500, "chunks": ["c"], "meshed_sections": ["m"],
+                  "player": {"name": "smoke"}}
+        report.update(overrides)
+        return json.dumps(report)
+
+    def run_validator(self, text, *extra):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "smoke-test.json"
+            path.write_text(text, encoding="utf-8")
+            done = subprocess.run([sys.executable, str(self.script), str(path), *extra],
+                                  capture_output=True, text=True)
+        return done.returncode, done.stdout, done.stderr
+
+    def test_a_world_drawing_report_is_accepted(self):
+        code, out, err = self.run_validator(self.report())
+        self.assertEqual(code, 0, err)
+        self.assertIn('"frames": 1500', out)
+
+    def test_an_erroring_report_is_refused(self):
+        code, _, err = self.run_validator(self.report(error="gpu lost"))
+        self.assertEqual(code, 1)
+        self.assertIn("gpu lost", err)
+
+    def test_too_few_frames_are_refused(self):
+        code, _, err = self.run_validator(self.report(frames=1499))
+        self.assertEqual(code, 1)
+        self.assertIn("1499 frames", err)
+        code, _, _ = self.run_validator(self.report(), "--min-frames", "2000")
+        self.assertEqual(code, 1)
+
+    def test_reports_without_a_world_are_refused(self):
+        for override in ({"chunks": []}, {"meshed_sections": []}, {"player": None}, {"frames": None},
+                         {"frames": "1500"}):
+            with self.subTest(override=override):
+                code, _, err = self.run_validator(self.report(**override))
+                self.assertEqual(code, 1, err)
+
+    def test_malformed_and_missing_reports_are_refused(self):
+        code, _, err = self.run_validator("not json {")
+        self.assertEqual(code, 1)
+        with tempfile.TemporaryDirectory() as temp:
+            done = subprocess.run([sys.executable, str(self.script), str(Path(temp) / "absent.json")],
+                                  capture_output=True, text=True)
+            self.assertEqual(done.returncode, 1)
 
 
 class PruneBuildsTests(unittest.TestCase):

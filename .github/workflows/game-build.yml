@@ -32,6 +32,14 @@ on:
         description: Sign the macOS programs with Developer ID and notarize the zip (the runner's keychain)
         type: boolean
         default: true
+      platforms:
+        # A fork without a platform's runner omits that leg instead of queueing on a label nobody
+        # serves: a queued leg holds the whole build (and with it the Nightly's signing chain) open.
+        # Empty (the default) builds the full matrix exactly as before; a subset names matrix legs,
+        # e.g. "windows-x64". Whatever is built is what the callers sign and publish.
+        description: Optional subset of platforms to build, e.g. "windows-x64"; empty builds all
+        type: string
+        default: ''
 permissions:
   contents: read
 env:
@@ -76,7 +84,8 @@ jobs:
     # beside `build windows`, not a step in it, so the Windows archive doesn't wait ~25 min for a test binary. It
     # builds that binary the same way: the Windows x64 runner, toolchain, RUSTFLAGS and release profile, from `ref`.
     # Callers wait for it as for `build`: a failed job fails this whole workflow, so `needs: build` holds sign and
-    # publish. No cache: a cold build of its own.
+    # publish. No cache: a cold build of its own. A reduced build that names no Windows leg skips it.
+    if: inputs.platforms == '' || contains(inputs.platforms, 'windows')
     name: polytone windows
     runs-on: windows-latest
     timeout-minutes: 90
@@ -102,8 +111,42 @@ jobs:
         run: |
           cargo test --release --locked -p horizon-client-render --lib particles::polytone::tests::
 
+  # The build matrix, filtered when a caller passes `platforms`: the entries are the same data the
+  # static matrix held (tools/ci/game_matrix.json, also what tests/test_nightly.py audits), and an
+  # empty `platforms` reproduces it whole. A leg whose runner nobody serves would sit queued forever
+  # holding the signing chain, so a reduced build omits the leg.
+  plan:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - id: matrix
+        env:
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import json, os
+          matrix = json.load(open("tools/ci/game_matrix.json"))["include"]
+          platforms = [p.strip() for p in os.environ.get("PLATFORMS", "").split(",") if p.strip()]
+          if platforms:
+              unknown = sorted(set(platforms) - {entry["name"] for entry in matrix})
+              if unknown:
+                  raise SystemExit(f"unknown platforms: {unknown}")
+              matrix = [entry for entry in matrix if entry["name"] in set(platforms)]
+          if not matrix:
+              raise SystemExit("the platform filter left no build legs")
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"matrix={json.dumps({'include': matrix})}\n")
+          EOF
+
   build:
-    needs: [wasm-std]
+    needs: [plan, wasm-std]
     name: build ${{ matrix.name }}
     # Windows ARM64 and musl are new: a failure never holds the other platforms' release (the signing job
     # needs this job, and a failed entry of it would fail it). The release steps leave the missing
@@ -112,48 +155,7 @@ jobs:
     continue-on-error: ${{ matrix.name == 'windows-arm64' || matrix.name == 'linux-musl' }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - name: linux
-            os: ubuntu-22.04
-            dir: horizon-linux-x86_64
-            asset: horizon-linux-x86_64.tar.gz
-            # The server build too: packaging/server/install.sh installs it on Linux.
-            server_dir: horizon-server-linux-x86_64
-            server_asset: horizon-server-linux-x86_64.tar.gz
-          - name: linux-musl
-            os: ubuntu-22.04
-            musl: true
-            dir: horizon-linux-musl-x86_64
-            asset: horizon-linux-musl-x86_64.tar.gz
-          - name: windows
-            os: windows-latest
-            dir: horizon-windows-x64
-            asset: horizon-windows-x64.zip
-            exe: .exe
-            pe_arch: x64
-            # The C runtime linked in, so the game runs without the Visual C++ redistributable.
-            rustflags: -C target-feature=+crt-static
-          - name: windows-arm64
-            os: windows-11-vs2026-arm
-            target: aarch64-pc-windows-msvc
-            dir: horizon-windows-arm64
-            asset: horizon-windows-arm64.zip
-            exe: .exe
-            pe_arch: arm64
-            # The ARM64 runner builds and runs native ARM64 executables; keep the C runtime in the archive.
-            rustflags: -C target-feature=+crt-static
-          - name: macos
-            mac: true
-            dir: horizon-macos-arm64
-            asset: horizon-macos-arm64.zip
-          # Intel Macs: built on the same runner for another target; its checks and smoke test run the x86_64
-          # programs under Rosetta 2.
-          - name: macos-x64
-            mac: true
-            target: x86_64-apple-darwin
-            dir: horizon-macos-x64
-            asset: horizon-macos-x64.zip
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.mac && (inputs.trusted && vars.MAC_RUNNER || fromJSON('["self-hosted", "macOS", "horizon-nightly"]')) || matrix.os }}
     # Notarizing the zip can take a few minutes. The hosted Windows and Linux release builds alone took 35–40 min
     # on 2026-11-18 (run 44227464218), past the old 40. Windows x64 took 76-77 min on 2026-11-19/20 with the Polytone

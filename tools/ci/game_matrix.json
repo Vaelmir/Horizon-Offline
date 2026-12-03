@@ -1,0 +1,51 @@
+{
+  "include": [
+    {
+      "name": "linux",
+      "os": "ubuntu-22.04",
+      "dir": "horizon-linux-x86_64",
+      "asset": "horizon-linux-x86_64.tar.gz",
+      "server_dir": "horizon-server-linux-x86_64",
+      "server_asset": "horizon-server-linux-x86_64.tar.gz"
+    },
+    {
+      "name": "linux-musl",
+      "os": "ubuntu-22.04",
+      "musl": true,
+      "dir": "horizon-linux-musl-x86_64",
+      "asset": "horizon-linux-musl-x86_64.tar.gz"
+    },
+    {
+      "name": "windows",
+      "os": "windows-latest",
+      "dir": "horizon-windows-x64",
+      "asset": "horizon-windows-x64.zip",
+      "exe": ".exe",
+      "pe_arch": "x64",
+      "rustflags": "-C target-feature=+crt-static"
+    },
+    {
+      "name": "windows-arm64",
+      "os": "windows-11-vs2026-arm",
+      "target": "aarch64-pc-windows-msvc",
+      "dir": "horizon-windows-arm64",
+      "asset": "horizon-windows-arm64.zip",
+      "exe": ".exe",
+      "pe_arch": "arm64",
+      "rustflags": "-C target-feature=+crt-static"
+    },
+    {
+      "name": "macos",
+      "mac": true,
+      "dir": "horizon-macos-arm64",
+      "asset": "horizon-macos-arm64.zip"
+    },
+    {
+      "name": "macos-x64",
+      "mac": true,
+      "target": "x86_64-apple-darwin",
+      "dir": "horizon-macos-x64",
+      "asset": "horizon-macos-x64.zip"
+    }
+  ]
+}
