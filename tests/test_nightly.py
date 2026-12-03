@@ -20,6 +20,7 @@ from tests.test_ci_concurrency import yaml
 NOW = "2026-10-28T12:00:00+00:00"
 PATTERNS = ns.guarded_patterns((Path(__file__).resolve().parents[1] / ".github/CODEOWNERS").read_text())
 GAME_MATRIX = json.loads((Path(__file__).resolve().parents[1] / "tools/ci/game_matrix.json").read_text())
+REPO_ROOT = Path(__file__).resolve().parents[1]
 
 
 def pr(n, head="h", state="open", files=("crates/horizon-world/src/lib.rs",), base="main"):
@@ -695,6 +696,45 @@ class ReadinessGateTests(unittest.TestCase):
             self.assertIn(f"{key}: ${{{{ (needs.pick.outputs.dry_run != 'true' && "
                           f"github.ref == 'refs/heads/main') && secrets.{key} || '' }}}}",
                           self.nightly_text)
+
+    def plan_filter(self, platforms):
+        """Runs the plan job's own filter with the committed matrix and returns the selected legs."""
+        plan = [s for s in self.game["jobs"]["plan"]["steps"] if isinstance(s, dict)
+                and s.get("id") == "matrix"][0]["run"]
+        python = plan.split("<<'EOF'", 1)[1].split("EOF", 1)[0]
+        python = "\n".join(line[10:] if line.startswith(" " * 10) else line
+                           for line in python.splitlines())
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            shutil.copytree(REPO_ROOT / "tools", root / "tools")
+            (root / "out.txt").write_text("", encoding="utf-8")
+            done = subprocess.run([sys.executable, "-c", python], cwd=root, capture_output=True,
+                                  text=True, env={**os.environ, "PLATFORMS": platforms,
+                                                  "GITHUB_OUTPUT": str(root / "out.txt")})
+            output = (root / "out.txt").read_text()
+        return done, output
+
+    def test_the_platform_filter_accepts_the_documented_names(self):
+        # The dispatch and docs use the platform style ("windows-x64"); the matrix leg is named
+        # "windows" with the dir/archive variants. Every documented name must select the same leg,
+        # and an unknown platform must still be refused.
+        for requested in ("windows", "windows-x64", "horizon-windows-x64", "windows-x64,"):
+            with self.subTest(requested=requested):
+                done, output = self.plan_filter(requested)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                matrix = json.loads(dict(line.split("=", 1) for line in output.splitlines())["matrix"])
+                self.assertEqual([entry["name"] for entry in matrix["include"]], ["windows"])
+        done, _ = self.plan_filter("macos-arm64")
+        self.assertEqual(done.returncode, 0)
+        done, output = self.plan_filter("linux")
+        self.assertEqual([entry["name"] for entry in
+                          json.loads(dict(line.split("=", 1) for line in output.splitlines())["matrix"])["include"]],
+                         ["linux"])
+        done, _ = self.plan_filter("windows-x64,linux")
+        self.assertEqual(done.returncode, 0)
+        done, _ = self.plan_filter("solaris")
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("unknown platforms", done.stderr)
 
     def test_production_signing_requires_main_ref_and_own_commit(self):
         # A real run signs only when it runs on refs/heads/main and built this run's own commit;

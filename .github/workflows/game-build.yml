@@ -133,12 +133,22 @@ jobs:
           python3 - <<'EOF'
           import json, os
           matrix = json.load(open("tools/ci/game_matrix.json"))["include"]
+
+          def aliases(entry):
+              # A caller may name a leg ("windows"), its directory ("horizon-windows-x64"), its
+              # archive ("horizon-windows-x64.zip"), or the platform style the fork's docs and
+              # dispatches use ("windows-x64") — all select the same leg.
+              names = {entry["name"], entry["dir"], entry["asset"]}
+              names |= {n.removeprefix("horizon-") for n in list(names)}
+              return {n.rsplit(".", 1)[0] for n in names}
+
           platforms = [p.strip() for p in os.environ.get("PLATFORMS", "").split(",") if p.strip()]
           if platforms:
-              unknown = sorted(set(platforms) - {entry["name"] for entry in matrix})
+              known = {alias for entry in matrix for alias in aliases(entry)}
+              unknown = sorted(set(platforms) - known)
               if unknown:
                   raise SystemExit(f"unknown platforms: {unknown}")
-              matrix = [entry for entry in matrix if entry["name"] in set(platforms)]
+              matrix = [entry for entry in matrix if set(platforms) & aliases(entry)]
           if not matrix:
               raise SystemExit("the platform filter left no build legs")
           with open(os.environ["GITHUB_OUTPUT"], "a") as out:
