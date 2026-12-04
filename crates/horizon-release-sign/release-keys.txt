@@ -1,10 +1,22 @@
-# The public keys Horizon's releases are signed with (docs/security.md, "Signed updates"): one base64 Ed25519
-# key per line. The launcher and horizon-server build these in and refuse a download no key here signed.
-# The private keys exist only as the RELEASE_SIGNING_KEY secret(s) of the repository's `release` environment.
-# Changing this file needs Ludovic's review (.github/CODEOWNERS).
-# Horizon Offline's own launcher builds are signed with this key.
+# The public keys Horizon's releases are signed with (docs/security.md, "Signed updates"), grouped by
+# the repository that publishes the release: each `# [owner/repo]` header starts that repository's
+# section of base64 Ed25519 public keys (one per line) that its releases may be signed with.
+# `trusted_keys_for` checks a download only against the keys of the repository it came from, so one
+# repository's key never signs another's releases; a repository with no section fails closed. The
+# launcher and horizon-server build these in and refuse a download no key for its repository signed.
+# The private keys exist only as the RELEASE_SIGNING_KEY secret(s) of each repository's `release`
+# environment. Changing this file needs Ludovic's review (.github/CODEOWNERS).
+
+# [Vaelmir/Horizon-Offline]
+# Horizon Offline's own key: its game Nightlies and its launcher builds are signed with it, the
+# launcher installed from this fork verifies a download with this key alone, and the fork's release
+# CI checks what it publishes with it (`verify --repository`). Neither falls back to the upstream
+# key below.
 fF8+wQ4GR0oqixQ3MNrdQVS9kmrArVECv37T6qdkUC0=
-# The official upstream key, still used to sign Horizon's Nightlies and releases. It has to stay
-# trusted for official updates to install. It was exposed in plaintext (see
-# docs/security-key-compromise.md), so a Nightly verified with it is only as trustworthy as that key.
+
+# [horizon-rust/horizon]
+# The official upstream key, still used to sign Horizon's own Nightlies and releases: horizon-server
+# and an upstream-pointing launcher verify with it. It has to stay trusted for official updates to
+# install. It was exposed in plaintext (see docs/security-key-compromise.md), so a release verified
+# with it is only as trustworthy as that key. The fork's launcher does not trust it.
 MU4oiIQcCxkZvbwSjjXs7SySCuM6ywRQ3nGaJYZG0gw=

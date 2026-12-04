@@ -34,10 +34,54 @@ const LEGACY: &str = include_str!("../legacy-releases.txt");
 /// An Ed25519 public key.
 pub type PublicKey = [u8; 32];
 
-/// The public keys built in: those in `release-keys.txt`. A file that doesn't parse gives none,
-/// so every download is refused rather than trusted (a test keeps the file valid).
+/// Every public key built in: those in `release-keys.txt`, all sections. A file that doesn't parse
+/// gives none, so every download is refused rather than trusted (a test keeps the file valid).
+///
+/// This is every owner's key together ([`trusted_keys_for`] is per repository); horizon-server
+/// checks against it so an upstream or a fork release both verify. A launcher checks a download
+/// with [`trusted_keys_for`] for the repository it downloads from, and the release step verifies
+/// with `--repository`, never this union.
 pub fn trusted_keys() -> Vec<PublicKey> {
     parse_keys(KEYS).unwrap_or_default()
+}
+
+/// Repository-scoped release trust: each `# [owner/repo]` section of `release-keys.txt` holds the
+/// keys that repository's releases may be signed with. A download is checked only against the keys of
+/// the repository it came from, so an unrelated key (upstream's, or another fork's) never proves
+/// ownership of a release. A repository with no section, or one that doesn't parse, has no trusted
+/// keys, so its downloads fail closed.
+pub fn trusted_keys_for(repository: &str) -> Vec<PublicKey> {
+    repository_keys(repository, KEYS).unwrap_or_default()
+}
+
+/// The keys in `repository`'s `# [owner/repo]` section of `keys`: the lines between that header and
+/// the next one. Err when the repository has no section, so nothing is trusted for it.
+fn repository_keys(repository: &str, keys: &str) -> Result<Vec<PublicKey>, String> {
+    let mut matching = false;
+    let mut section = String::new();
+    for line in keys.lines() {
+        if let Some(name) = line
+            .trim()
+            .strip_prefix("# [")
+            .and_then(|name| name.strip_suffix(']'))
+        {
+            if matching {
+                return parse_keys(&section);
+            }
+            matching = name == repository;
+            section.clear();
+        } else {
+            section.push_str(line);
+            section.push('\n');
+        }
+    }
+    if matching {
+        parse_keys(&section)
+    } else {
+        Err(format!(
+            "release-keys.txt has no [{repository}] section, so its releases are not trusted"
+        ))
+    }
 }
 
 /// The keys in a keys file: one base64 key per line; blank lines and `#` comments are skipped.
@@ -271,9 +315,20 @@ fn digest_in(
         })
 }
 
-/// The pinned SHA-256 of `asset` in a release from before signing (legacy-releases.txt). Callers
-/// use it instead of the release's files when there is one: [`signed_digest`] otherwise.
+/// The pinned SHA-256 of `asset` in a release from before signing (legacy-releases.txt), as
+/// [`legacy_digest_for`] scopes them: upstream's pins, for upstream's callers (horizon-server).
 pub fn legacy_digest(tag: &str, asset: &str) -> Option<&'static str> {
+    legacy_digest_for("horizon-rust/horizon", tag, asset)
+}
+
+/// [`legacy_digest`] for one repository: only `horizon-rust/horizon` published releases before
+/// signing began, so only its downloads may use the pins. A fork's release with the same tag (or
+/// any other repository's) gets None, and is checked against its own signed checksums like any
+/// other release — a pin can never stand in for that repository's signature.
+pub fn legacy_digest_for(repository: &str, tag: &str, asset: &str) -> Option<&'static str> {
+    if repository != "horizon-rust/horizon" {
+        return None;
+    }
     legacy_entries(LEGACY).find_map(|(t, a, hex)| (t == tag && a == asset).then_some(hex))
 }
 
@@ -415,6 +470,58 @@ mod tests {
     #[test]
     fn the_built_in_keys_file_parses() {
         assert!(parse_keys(KEYS).is_ok());
+    }
+
+    /// Each repository is trusted only with its own release key, and an unknown repository fails
+    /// closed: the fork's releases verify with the fork's key, never the upstream one, and no other
+    /// repository's download is trusted at all.
+    #[test]
+    fn each_repository_is_trusted_only_with_its_own_release_key() {
+        // The two published repositories each carry exactly one, distinct key.
+        let fork = repository_keys("Vaelmir/Horizon-Offline", KEYS).unwrap();
+        let upstream = repository_keys("horizon-rust/horizon", KEYS).unwrap();
+        assert_eq!(fork.len(), 1, "the fork lists exactly one key");
+        assert_eq!(upstream.len(), 1, "upstream lists exactly one key");
+        assert_ne!(fork, upstream, "the fork's key is not the upstream key");
+        // A repository with no section trusts nothing, so its downloads fail closed.
+        assert!(repository_keys("someone/else", KEYS).is_err());
+        assert!(trusted_keys_for("someone/else").is_empty());
+
+        // A release signed with a repository's key verifies against that repository's keys, and is
+        // refused by the other's: an upstream key can't prove ownership of a fork's release.
+        let (key, sums, signature) = signed("v2099.01.01");
+        let fork_keys = repository_keys(
+            "Vaelmir/Horizon-Offline",
+            &format!("# [x]\n{}\n", key.public_base64()),
+        );
+        let own = repository_keys("x", &format!("# [x]\n{}\n", key.public_base64())).unwrap();
+        assert!(verify("v2099.01.01", sums.as_bytes(), &signature, &own).is_ok());
+        assert_eq!(fork_keys, Err("release-keys.txt has no [Vaelmir/Horizon-Offline] section, so its releases are not trusted".to_string()));
+        assert!(verify("v2099.01.01", sums.as_bytes(), &signature, &upstream).is_err());
+        assert!(verify("v2099.01.01", sums.as_bytes(), &signature, &fork).is_err());
+    }
+
+    /// The historical pins belong to upstream alone: a fork (or any other repository) publishing
+    /// the same tag gets no pin, so its release always needs its own signature.
+    #[test]
+    fn legacy_pins_belong_to_upstream_only() {
+        let pinned = legacy_digest_for(
+            "horizon-rust/horizon",
+            "v2026.10.12",
+            "horizon-windows-x64.zip",
+        )
+        .expect("upstream pinned its pre-signing releases");
+        assert_eq!(
+            legacy_digest("v2026.10.12", "horizon-windows-x64.zip"),
+            Some(pinned)
+        );
+        for repository in ["Vaelmir/Horizon-Offline", "someone/else"] {
+            assert_eq!(
+                legacy_digest_for(repository, "v2026.10.12", "horizon-windows-x64.zip"),
+                None,
+                "{repository} must not inherit upstream's pins"
+            );
+        }
     }
 
     #[test]

@@ -12,16 +12,18 @@ pub fn asset_url(tag: &str, name: &str) -> String {
     format!("https://github.com/{REPO}/releases/download/{tag}/{name}")
 }
 
-/// The signed SHA-256 of `asset` in release `tag`, fetching its SHA256SUMS and SHA256SUMS.sig
-/// with `fetch` (None: the release has no such file), or why the download must be refused. A
-/// release from before signing gets its pinned SHA-256, whatever files it carries now.
+/// The signed SHA-256 of `asset` in release `tag` from `repository`, fetching its SHA256SUMS and
+/// SHA256SUMS.sig with `fetch` (None: the release has no such file), or why the download must be
+/// refused. A release from before signing gets its pinned SHA-256 — but only where the pins belong
+/// to `repository` (upstream's history is not a fork's), whatever files it carries now.
 pub fn digest(
+    repository: &str,
     tag: &str,
     asset: &str,
     keys: &[PublicKey],
     fetch: impl Fn(&str) -> Result<Option<Vec<u8>>, String>,
 ) -> Result<String, String> {
-    if let Some(hex) = horizon_release_sign::legacy_digest(tag, asset) {
+    if let Some(hex) = horizon_release_sign::legacy_digest_for(repository, tag, asset) {
         return Ok(hex.to_owned());
     }
     let sums = fetch(&asset_url(tag, SUMS))?;
@@ -61,11 +63,29 @@ mod tests {
 
     #[test]
     fn the_launcher_ships_with_a_release_key() {
-        // With no key in release-keys.txt every release after the pinned ones would be refused:
-        // this fails until the release environment's public key is listed (docs/security.md).
+        // With no key for this launcher's repository in release-keys.txt every release after the
+        // pinned ones would be refused: this fails until the release environment's public key is
+        // listed under the repository's own section (docs/security.md).
         assert!(
-            !horizon_release_sign::trusted_keys().is_empty(),
-            "crates/horizon-release-sign/release-keys.txt lists no key"
+            !horizon_release_sign::trusted_keys_for(REPO).is_empty(),
+            "crates/horizon-release-sign/release-keys.txt lists no key for {REPO}"
+        );
+    }
+
+    /// Release assets and their signed checksums download from the fork this launcher is built for,
+    /// which owns its own signing key, never from the upstream repository.
+    #[test]
+    fn release_assets_are_read_from_the_fork() {
+        assert_eq!(
+            asset_url("nightly", SUMS),
+            "https://github.com/Vaelmir/Horizon-Offline/releases/download/nightly/SHA256SUMS"
+        );
+        assert_eq!(REPO, "Vaelmir/Horizon-Offline");
+        let url = asset_url("v2026.10.19", SIGNATURE);
+        assert!(url.starts_with("https://github.com/Vaelmir/Horizon-Offline/releases/download/"));
+        assert!(
+            !url.starts_with("https://github.com/horizon-rust/horizon/"),
+            "an asset must not be read from the upstream repository: {url}"
         );
     }
 
@@ -73,13 +93,42 @@ mod tests {
     fn releases_from_before_signing_install_only_with_their_pinned_files() {
         let tampered =
             |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(Some(b"anything".to_vec())) };
+        let unsigned = |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(None) };
         let pinned =
             horizon_release_sign::legacy_digest("v2026.10.12", "horizon-linux-x86_64.tar.gz")
                 .expect("v2026.10.12 is from before signing");
+        // Upstream owns the pins: its pre-signing releases still install from them, with no keys.
         assert_eq!(
-            digest("v2026.10.12", "horizon-linux-x86_64.tar.gz", &[], tampered),
+            digest(
+                "horizon-rust/horizon",
+                "v2026.10.12",
+                "horizon-linux-x86_64.tar.gz",
+                &[],
+                tampered
+            ),
             Ok(pinned.to_owned())
         );
+        // The fork and any unknown repository inherit nothing: the same tag is checked like any
+        // other release, so unsigned serving is refused and garbage files fail verification.
+        for repository in ["Vaelmir/Horizon-Offline", "someone/else"] {
+            let refused = digest(
+                repository,
+                "v2026.10.12",
+                "horizon-linux-x86_64.tar.gz",
+                &[],
+                unsigned,
+            )
+            .unwrap_err();
+            assert!(refused.contains("not signed"), "{repository}: {refused}");
+            assert!(digest(
+                repository,
+                "v2026.10.12",
+                "horizon-linux-x86_64.tar.gz",
+                &[],
+                tampered
+            )
+            .is_err());
+        }
     }
 
     #[test]
@@ -89,7 +138,9 @@ mod tests {
         let signature = key.sign("v2099.01.01", sums.as_bytes());
         // GitHub as it answers for a signed release (any tag: the files are what a replay would serve).
         let signed = |url: &str| -> Result<Option<Vec<u8>>, String> {
-            assert!(url.starts_with("https://github.com/horizon-rust/horizon/releases/download/"));
+            assert!(
+                url.starts_with("https://github.com/Vaelmir/Horizon-Offline/releases/download/")
+            );
             Ok(Some(
                 if url.ends_with(".sig") {
                     signature.clone()
@@ -101,21 +152,102 @@ mod tests {
         };
         let keys = [key.public()];
         assert_eq!(
-            digest("v2099.01.01", "horizon.zip", &keys, signed),
+            digest(
+                "Vaelmir/Horizon-Offline",
+                "v2099.01.01",
+                "horizon.zip",
+                &keys,
+                signed
+            ),
             Ok(sha256_hex(b"game"))
         );
         // Signed for another tag, by another key, or not listing the archive: refused.
-        assert!(digest("v2099.01.02", "horizon.zip", &keys, signed).is_err());
+        assert!(digest(
+            "Vaelmir/Horizon-Offline",
+            "v2099.01.02",
+            "horizon.zip",
+            &keys,
+            signed
+        )
+        .is_err());
         let (other, _) = SigningKey::generate().unwrap();
-        assert!(digest("v2099.01.01", "horizon.zip", &[other.public()], signed).is_err());
-        assert!(digest("v2099.01.01", "other.zip", &keys, signed).is_err());
+        assert!(digest(
+            "Vaelmir/Horizon-Offline",
+            "v2099.01.01",
+            "horizon.zip",
+            &[other.public()],
+            signed
+        )
+        .is_err());
+        assert!(digest(
+            "Vaelmir/Horizon-Offline",
+            "v2099.01.01",
+            "other.zip",
+            &keys,
+            signed
+        )
+        .is_err());
         // No checksums (a release from before signing): refused, saying so.
         let unsigned = |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(None) };
-        let refused = digest("v2099.01.01", "horizon.zip", &keys, unsigned).unwrap_err();
+        let refused = digest(
+            "Vaelmir/Horizon-Offline",
+            "v2099.01.01",
+            "horizon.zip",
+            &keys,
+            unsigned,
+        )
+        .unwrap_err();
         assert!(refused.contains("not signed"), "{refused}");
         // Checksums that can't be fetched are an error too, never a pass.
         let offline = |_: &str| -> Result<Option<Vec<u8>>, String> { Err("No connection".into()) };
-        assert!(digest("v2099.01.01", "horizon.zip", &keys, offline).is_err());
+        assert!(digest(
+            "Vaelmir/Horizon-Offline",
+            "v2099.01.01",
+            "horizon.zip",
+            &keys,
+            offline
+        )
+        .is_err());
+    }
+
+    /// A fork release is authenticated only by the fork's own key set: a signature by any other
+    /// key (upstream's, or another repository's) is refused against the keys the launcher resolves
+    /// for the fork, and unsigned serving is refused even where upstream has the tag pinned.
+    #[test]
+    fn a_foreign_signature_cannot_authenticate_a_fork_release() {
+        let fork_keys = horizon_release_sign::trusted_keys_for(REPO);
+        assert!(!fork_keys.is_empty(), "the fork lists its own release key");
+        let (foreign, _) = SigningKey::generate().unwrap();
+        let sums = sums_file(&[("horizon.zip".into(), sha256_hex(b"game"))]);
+        let signature = foreign.sign("v2099.01.01", sums.as_bytes());
+        let serves = |url: &str| -> Result<Option<Vec<u8>>, String> {
+            assert!(
+                url.starts_with("https://github.com/Vaelmir/Horizon-Offline/releases/download/")
+            );
+            Ok(Some(
+                if url.ends_with(".sig") {
+                    signature.clone()
+                } else {
+                    sums.clone()
+                }
+                .into_bytes(),
+            ))
+        };
+        assert!(
+            digest(REPO, "v2099.01.01", "horizon.zip", &fork_keys, serves).is_err(),
+            "a key the fork doesn't trust must not authenticate a fork release"
+        );
+        // And an upstream-pinned tag serves the fork nothing: unsigned is refused.
+        let unsigned = |_: &str| -> Result<Option<Vec<u8>>, String> { Ok(None) };
+        let refused = digest(
+            REPO,
+            "v2026.10.12",
+            "horizon-linux-x86_64.tar.gz",
+            &fork_keys,
+            unsigned,
+        )
+        .unwrap_err();
+        assert!(refused.contains("not signed"), "{refused}");
     }
 
     /// The release channel never installs what was signed for a Nightly, whatever tag it is served
@@ -163,7 +295,14 @@ mod tests {
         .is_err());
         for tag in ["v0.2.81", "nightly", "nightly-2026-10-27"] {
             assert!(
-                digest(tag, "horizon.zip", &keys, &nightly).is_err(),
+                digest(
+                    "Vaelmir/Horizon-Offline",
+                    tag,
+                    "horizon.zip",
+                    &keys,
+                    &nightly
+                )
+                .is_err(),
                 "{tag}"
             );
         }
@@ -178,7 +317,14 @@ mod tests {
         let refused = nightly_digest("nightly", VERSION, "horizon.zip", &keys, old).unwrap_err();
         assert!(refused.contains("SHA256SUMS.v2.sig"), "{refused}");
         let release = serving("v0.2.81", "v0.2.81");
-        assert!(digest("v0.2.81", "horizon.zip", &keys, &release).is_ok());
+        assert!(digest(
+            "Vaelmir/Horizon-Offline",
+            "v0.2.81",
+            "horizon.zip",
+            &keys,
+            &release
+        )
+        .is_ok());
         assert!(nightly_digest("nightly", VERSION, "horizon.zip", &keys, &release).is_err());
     }
 }
