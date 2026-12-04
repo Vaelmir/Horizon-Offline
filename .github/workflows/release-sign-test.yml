@@ -1,0 +1,252 @@
+name: release sign test
+# Proves the fork's production signing trust chain end-to-end without publishing anything.
+# The workflow definition runs from main, but the signer and verifier SOURCE are pinned to
+# the audited commit (c9190a36154e157a9e95e090c6a93b9b34a4c21f) whose Snapshot package is
+# being verified, so the trust chain tested is exactly the audited one.
+on:
+  workflow_dispatch: {}
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      also: ${{ steps.identity.outputs.also }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c9190a36154e157a9e95e090c6a93b9b34a4c21f
+          persist-credentials: false
+      - name: Assert fork repository and main
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REPOSITORY" = "Vaelmir/Horizon-Offline" ] || { echo "::error::wrong repository"; exit 1; }
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::must run on main"; exit 1; }
+      - name: Compose the fixed, reviewed Nightly identity
+        # A fixed constant bound to the audited Snapshot's source commit, not to this
+          # workflow's commit. Configurability would require independently proving the
+          # supplied commit equals the published Snapshot's target commit.
+        id: identity
+        env:
+          ALSO: nightly-2026-12-04-c9190a3
+        run: |
+          set -euo pipefail
+          [[ "$ALSO" =~ ^nightly-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{7,40}$ ]] ||
+            { echo "::error::$ALSO is not a Nightly's nightly-<date>-<commit>"; exit 1; }
+          echo "also=$ALSO" >> "$GITHUB_OUTPUT"
+          echo "identity: $ALSO"
+      - name: The release is the audited Snapshot (metadata)
+        # The package identity comes from the release metadata, not only its bytes: the
+          # tag, prerelease status, target commit, and the ZIP asset must all match the audit.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: snapshot-2026-12-04-c9190a3
+          TARGET: c9190a36154e157a9e95e090c6a93b9b34a4c21f
+        run: |
+          set -euo pipefail
+          meta=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG")
+          [ "$(jq -r .tag_name <<<"$meta")" = "$TAG" ] || { echo "::error::tag mismatch"; exit 1; }
+          [ "$(jq -r .prerelease <<<"$meta")" = "true" ] || { echo "::error::not a prerelease"; exit 1; }
+          [ "$(jq -r .target_commitish <<<"$meta")" = "$TARGET" ] || { echo "::error::target commit mismatch"; exit 1; }
+          jq -e '.assets[] | select(.name == "horizon-windows-x64.zip")' <<<"$meta" >/dev/null ||
+            { echo "::error::ZIP asset missing"; exit 1; }
+          echo "release metadata verified: $TAG -> $TARGET"
+      - name: Fetch the audited Windows x64 package from the published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh release download snapshot-2026-12-04-c9190a3 \
+            --repo Vaelmir/Horizon-Offline --pattern horizon-windows-x64.zip --dir dist --clobber
+      - name: Verify the package is the audited one (size and digest)
+        run: |
+          set -euo pipefail
+          size=$(stat -c%s dist/horizon-windows-x64.zip)
+          got=$(sha256sum dist/horizon-windows-x64.zip | cut -d' ' -f1)
+          [ "$size" = "81575739" ] || { echo "::error::size $size != 81575739"; exit 1; }
+          [ "$got" = "ed501fd1d8642cef650784f3802af27febcac172c4b775511899460afdcf586e" ] ||
+            { echo "::error::digest $got != audited"; exit 1; }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d16-package
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  sign:
+    # The only job granted access to the production signing environment and secret.
+    # Entering the environment is job-scoped, not step-scoped: the secret is available
+    # to any step of this job, so only the signing step references it, and the digest
+    # checkpoint below runs first — unexpected bytes fail the job before the secret-
+    # bearing step executes.
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release    # job-level environment: the only job the secret is visible to
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c9190a36154e157a9e95e090c6a93b9b34a4c21f
+          sparse-checkout: tools/ci/sign_release.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: d16-package
+          path: dist
+      - name: Sign only the exact audited bytes (size and digest)
+        run: |
+          set -euo pipefail
+          size=$(stat -c%s dist/horizon-windows-x64.zip)
+          got=$(sha256sum dist/horizon-windows-x64.zip | cut -d' ' -f1)
+          [ "$size" = "81575739" ] || { echo "::error::size $size != 81575739"; exit 1; }
+          [ "$got" = "ed501fd1d8642cef650784f3802af27febcac172c4b775511899460afdcf586e" ] ||
+            { echo "::error::digest $got != audited"; exit 1; }
+          echo "the bytes to be signed are the audited ones: $got"
+      - name: Sign exactly as the production pipeline does
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+          ALSO_FOR: ${{ needs.prepare.outputs.also }}
+        run: |
+          set -euo pipefail
+          bash tools/ci/sign_release.sh nightly dist/horizon-windows-x64.zip
+          # The signer holds the key in a private temp file and deletes it; prove nothing
+          # key-shaped remains and dist holds only the expected files.
+          ls -l dist
+          if ls dist | grep -Ev '^horizon-windows-x64\.zip$|^SHA256SUMS(\.sig|\.v2\.sig)?$'; then
+            echo "::error::unexpected file in dist"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d16-signature
+          path: dist/SHA256SUMS*
+          if-no-files-found: error
+          retention-days: 3
+
+  verify-export:
+    needs: [prepare, sign]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Full checkout at the audited commit: cargo needs the workspace; the ephemeral
+# negative test needs that commit's sign_release.sh.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: c9190a36154e157a9e95e090c6a93b9b34a4c21f
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The workspace root is the repository root (root Cargo.toml is [workspace]);
+          # `cargo run -p horizon-release-sign` builds into <root>/target, not
+          # crates/horizon-release-sign/target.
+          workspaces: .
+      - name: Assemble the verification inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist out
+          gh release download snapshot-2026-12-04-c9190a3 --repo Vaelmir/Horizon-Offline \
+            --pattern horizon-windows-x64.zip --dir dist --clobber
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: d16-signature
+          path: dist
+      - name: The check runs on the exact audited package (size and digest)
+        run: |
+          set -euo pipefail
+          size=$(stat -c%s dist/horizon-windows-x64.zip)
+          got=$(sha256sum dist/horizon-windows-x64.zip | cut -d' ' -f1)
+          [ "$size" = "81575739" ] && [ "$got" = "ed501fd1d8642cef650784f3802af27febcac172c4b775511899460afdcf586e" ] ||
+            { echo "::error::the package changed since the audit"; exit 1; }
+          echo "audited digest confirmed again: $got"
+      - name: "Positive: the fork's committed key verifies the production signatures"
+        # --publishing additionally exercises the verifier's publishing-policy rules (it refuses
+        # unsigned nightlies for known repositories); it publishes nothing. Both invocations
+        # below were confirmed by controlled local tests (channel and dated v2, rc=0).
+        env:
+          ALSO: ${{ needs.prepare.outputs.also }}
+        run: |
+          set -euo pipefail
+          cargo run --locked --quiet -p horizon-release-sign -- verify \
+            --repository "$GITHUB_REPOSITORY" --tag nightly --publishing dist
+          cargo run --locked --quiet -p horizon-release-sign -- verify \
+            --repository "$GITHUB_REPOSITORY" --tag "$ALSO" --signature SHA256SUMS.v2.sig --publishing dist
+      - name: "Negative (reason-specific): untrusted key"
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/neg-key && mkdir -p /tmp/neg-key
+          cp dist/horizon-windows-x64.zip /tmp/neg-key/
+          ( cd /tmp/neg-key && EPHEMERAL=yes bash "$GITHUB_WORKSPACE/tools/ci/sign_release.sh" nightly horizon-windows-x64.zip )
+          if cargo run --locked --quiet -p horizon-release-sign -- verify \
+              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-key > out 2>&1; then
+            echo "::error::an untrusted key was accepted"; exit 1
+          else
+            rc=$?
+          fi
+          [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
+          grep -q "signature doesn't match Horizon's release key" out ||
+            { echo "::error::expected the signature refusal"; exit 1; }
+      - name: "Negative (reason-specific): wrong tag"
+        env:
+          ALSO: ${{ needs.prepare.outputs.also }}
+        run: |
+          set -euo pipefail
+          wrong="nightly-2026-12-03-deadbee"
+          if cargo run --locked --quiet -p horizon-release-sign -- verify \
+              --repository "$GITHUB_REPOSITORY" --tag "$wrong" --signature SHA256SUMS.v2.sig dist > out 2>&1; then
+            echo "::error::the wrong tag was accepted"; exit 1
+          else
+            rc=$?
+          fi
+          [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
+          grep -q "$wrong" out && grep -q "signature doesn't match" out ||
+            { echo "::error::expected refusal naming the wrong tag"; exit 1; }
+      - name: "Negative (reason-specific): tampered SHA256SUMS"
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/neg-tamper && cp -r dist /tmp/neg-tamper
+          # Deterministic: the first character is always changed.
+          first=$(head -c1 /tmp/neg-tamper/SHA256SUMS)
+          if [ "$first" = "0" ]; then
+            sed -i '1s/^./1/' /tmp/neg-tamper/SHA256SUMS
+          else
+            sed -i '1s/^./0/' /tmp/neg-tamper/SHA256SUMS
+          fi
+          if cargo run --locked --quiet -p horizon-release-sign -- verify \
+              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-tamper > out 2>&1; then
+            echo "::error::a tampered manifest was accepted"; exit 1
+          else
+            rc=$?
+          fi
+          [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
+          grep -q "signature doesn't match Horizon's release key" out ||
+            { echo "::error::expected the signature-mismatch diagnostic"; exit 1; }
+      - name: "Negative (reason-specific): absent signature"
+        run: |
+          set -euo pipefail
+          rm -rf /tmp/neg-nosig && mkdir -p /tmp/neg-nosig
+          cp dist/horizon-windows-x64.zip dist/SHA256SUMS /tmp/neg-nosig/
+          if cargo run --locked --quiet -p horizon-release-sign -- verify \
+              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-nosig > out 2>&1; then
+            echo "::error::an unsigned manifest was accepted"; exit 1
+          else
+            rc=$?
+          fi
+          [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
+          grep -q "has no SHA256SUMS.sig" out || { echo "::error::expected the no-signature refusal"; exit 1; }
+      # The complete signed bundle: package + manifest + both signatures - everything an
+# independent verifier needs to re-check the package against the committed fork trust anchor.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d16-signed-release
+          path: |
+            dist/horizon-windows-x64.zip
+            dist/SHA256SUMS*
+          if-no-files-found: error
+          retention-days: 3
