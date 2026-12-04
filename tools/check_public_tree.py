@@ -28,6 +28,11 @@ PRIVATE_NAMES = {"horizon-data.bin"}
 # player's jar (datafix-tables.json). Their old paths stay in history, so only the current tree is checked.
 RETIRED_TABLES = {"crates/horizon-world/src/datafix/flat_tables.rs",
                   "crates/horizon-world/src/datafix/block_state_data.txt"}
+# Fixed public-tree baseline: a temporary compatibility exception for artifacts that were already
+# published in the fork's main line. The manifest must equal the prohibited pairs of this exact
+# commit; it never advances on its own, and a repository without this commit gets no exemption.
+BASELINE_COMMIT = "c9190a36154e157a9e95e090c6a93b9b34a4c21f"
+BASELINE_MANIFEST = "tools/ci/public-tree-baseline.txt"
 # A file with this many entries like those tables' holds a copy of them, whatever its name or format:
 # ItemStackTheFlatteningFix's `id.damage` keys, and BlockStateData's `id<TAB>name<TAB>` rows (raw or JSON-escaped).
 TABLE_FINGERPRINTS = [r"minecraft:[a-z_]+\.[0-9]+", "[0-9]+(\t|\\\\t)minecraft:[a-z_]+(\t|\\\\t)"]
@@ -240,6 +245,120 @@ def pushed_revisions(stream):
     return revisions
 
 
+def repository_object_format():
+    """The repository's object hash format, so manifest hashes are judged in its own terms."""
+    return git_output("rev-parse", "--show-object-format").decode().strip()
+
+
+def manifest_entries(text, hash_length):
+    """Parse the baseline manifest into {path: blob}, rejecting anything malformed.
+
+    The manifest is a reviewed compatibility exception, so it is held to the tree's own standard:
+    duplicate paths, wrong-length or non-hex hashes, and non-normalized paths all fail closed
+    rather than silently dropping or widening an entry.
+    """
+    entries = {}
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        blob, separator, path = line.partition("\t")
+        if not separator or not path or path != path.strip():
+            raise RuntimeError(f"{BASELINE_MANIFEST}:{number}: expected blob<TAB>path")
+        if len(blob) != hash_length or any(char not in "0123456789abcdef" for char in blob):
+            raise RuntimeError(f"{BASELINE_MANIFEST}:{number}: malformed object id")
+        parsed = PurePosixPath(path)
+        if (parsed.is_absolute() or "\\" in path or "//" in path
+                or any(part in ("", ".", "..") for part in parsed.parts)):
+            raise RuntimeError(f"{BASELINE_MANIFEST}:{number}: non-normalized path")
+        if path in entries:
+            raise RuntimeError(f"{BASELINE_MANIFEST}:{number}: duplicate path")
+        entries[path] = blob
+    return entries
+
+
+def baseline_pairs():
+    """The prohibited {path: blob} pairs of the pinned baseline commit, derived from Git.
+
+    Independent of the manifest: the manifest is accepted only when it equals this set, so a
+    missing, partial, or padded manifest fails closed instead of widening the exception.
+    """
+    out = git_output("ls-tree", "-r", "-z", BASELINE_COMMIT)
+    pairs = {}
+    for entry in out.decode("utf-8", "surrogateescape").split("\0"):
+        if "\t" not in entry:
+            continue
+        metadata, path = entry.split("\t", 1)
+        parts = metadata.split()
+        if len(parts) >= 3 and parts[1] == "blob" and prohibited(path):
+            pairs[path] = parts[2]
+    return pairs
+
+
+def baseline_manifest():
+    """The reviewed baseline pairs, or None when this repository is not the baseline's.
+
+    A repository without the pinned baseline commit (or its manifest) is not the fork line: no
+    exemption applies and prohibited artifacts are rejected exactly as before. A manifest that
+    does not equal the independently derived baseline fails closed.
+    """
+    try:
+        git_output("cat-file", "-e", f"{BASELINE_COMMIT}^{{commit}}")
+    except RuntimeError:
+        return None
+    expected = baseline_pairs()
+    path = Path(BASELINE_MANIFEST)
+    if not path.is_file():
+        return None
+    # Manifest hashes are judged in the repository's own object format, never a guessed length.
+    hash_length = 64 if repository_object_format() == "sha256" else 40
+    entries = manifest_entries(path.read_text(encoding="utf-8"), hash_length)
+    if entries != expected:
+        raise RuntimeError(
+            f"{BASELINE_MANIFEST} does not match the reviewed baseline of {BASELINE_COMMIT}")
+    return entries
+
+
+def index_pairs():
+    """{path: blob} of every tracked file, from the index (mode, object id, stage)."""
+    out = subprocess.check_output(["git", "ls-files", "-s", "-z"])
+    pairs = {}
+    for entry in out.decode("utf-8", "surrogateescape").split("\0"):
+        if "\t" not in entry:
+            continue
+        metadata, path = entry.split("\t", 1)
+        parts = metadata.split()
+        if len(parts) >= 2:
+            pairs[path] = parts[1]
+    return pairs
+
+
+def history_pairs(revisions):
+    """Every historical (path, blob) of added or modified blobs in the published revisions.
+
+    Deletions are skipped and --no-renames makes a rename an add plus a delete, so a renamed or
+    copied path is judged on its own identity. Every historical pair is kept, so an artifact
+    introduced and later removed is still detected.
+    """
+    out = git_output("log", "--format=", "--raw", "-z", "-c", "--no-renames", "--no-abbrev",
+                     *revisions, "--")
+    fields = out.decode("utf-8", "surrogateescape").split("\0")
+    pairs = set()
+    for index in range(0, len(fields) - 1, 2):
+        metadata, path = fields[index].lstrip("\n"), fields[index + 1]
+        parents = len(metadata) - len(metadata.lstrip(":"))
+        if not parents or not path:
+            continue
+        parts = metadata[parents:].split()
+        if len(parts) < 2 * parents + 3:
+            continue
+        mode, blob = parts[parents], parts[2 * parents + 1]
+        if mode in ("000000", "160000"):  # Deleted, or a gitlink.
+            continue
+        pairs.add((path, blob))
+    return pairs
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
@@ -252,8 +371,21 @@ def main():
     revisions = (pushed_revisions(sys.stdin) if args.pre_push else [args.range] if args.range
                  else ["HEAD"] if args.history else None)
     history = args.history or args.pre_push or bool(args.range)
-    # Millions of entries in a long history repeat a few thousand paths: judge each path once.
-    rejected = sorted(path for path in set(paths_in_repository(history, revisions)) if path and prohibited(path))
+    # The reviewed baseline is a temporary compatibility exception: a prohibited path is
+    # grandfathered only at its exact baseline path and blob. Without the baseline (an unknown
+    # repository, or a missing commit or manifest) nothing is exempt and everything is rejected.
+    try:
+        baseline = baseline_manifest()
+    except RuntimeError as error:
+        print(f"public tree check: {error}", file=sys.stderr)
+        return 1
+    if history:
+        pairs = history_pairs(revisions) if revisions else set()
+    else:
+        pairs = set(index_pairs().items())
+    rejected = sorted({path for path, blob in pairs
+                       if path and prohibited(path)
+                       and (baseline is None or baseline.get(path) != blob)})
     tables = set()
     if history:
         # History/range/push modes judge only the selected committed objects. The index can hold
