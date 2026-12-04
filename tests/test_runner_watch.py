@@ -1,4 +1,5 @@
 import datetime as dt
+import importlib.util
 import json
 from pathlib import Path
 import sys
@@ -72,6 +73,86 @@ class AllJobs(unittest.TestCase):
         with mock.patch.object(rw, "gh", fake_gh):
             self.assertEqual([job["id"] for job in rw.all_jobs("o/r", "2026-11-15")], [11, 12, 21, 31])
         self.assertTrue(all("--paginate" in call for call in calls))
+
+
+# Repository targeting for the runner-watch workflow repair: the workflow passes
+# --repo "$GITHUB_REPOSITORY" so the watchdog queries the repository it runs in. These
+# tests pin both halves of that contract, with the gh transport stubbed (no network
+# requests, no issues created, no GitHub state changed).
+SCRIPT = Path(__file__).resolve().parents[1] / "tools" / "ci" / "runner_watch.py"
+
+
+def load_runner_watch():
+    spec = importlib.util.spec_from_file_location("runner_watch_targeting", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class StubGh:
+    """Captures every gh invocation and answers with in-memory fixtures."""
+
+    def __init__(self):
+        self.calls = []
+
+    def __call__(self, *arguments):
+        self.calls.append(list(arguments))
+        joined = " ".join(arguments)
+        if "actions/runs?status=" in joined:
+            return json.dumps([{"workflow_runs": [{"id": 1}]}])
+        if "/actions/runs/1/jobs" in joined:
+            job = {"id": 10, "name": "job", "status": "in_progress",
+                   "labels": ["self-hosted", "horizon-light"],
+                   "created_at": "2026-01-01T00:00:00Z"}
+            return json.dumps([{"jobs": [job]}])
+        if "issue list" in joined:
+            return "[]"
+        return ""
+
+
+def api_paths(calls):
+    return [" ".join(arguments) for arguments in calls if any("repos/" in part for part in arguments)]
+
+
+def test_supplied_repository_is_used_in_the_api_request():
+    rw_targeting = load_runner_watch()
+    stub = StubGh()
+    rw_targeting.gh = stub
+    rw_targeting.all_jobs("Vaelmir/Horizon-Offline", "2026-12-01")
+    paths = api_paths(stub.calls)
+    assert any("repos/Vaelmir/Horizon-Offline/actions/runs?status=queued" in path for path in paths)
+    assert any("repos/Vaelmir/Horizon-Offline/actions/runs/1/jobs" in path for path in paths)
+    assert not any("horizon-rust/horizon" in path for path in paths)
+
+
+def test_omitted_argument_keeps_the_documented_default():
+    rw_targeting = load_runner_watch()
+    stub = StubGh()
+    rw_targeting.gh = stub
+    argv = sys.argv
+    sys.argv = ["runner_watch.py"]
+    try:
+        assert rw_targeting.main() == 0
+    finally:
+        sys.argv = argv
+    paths = api_paths(stub.calls)
+    assert paths, "the default repository must still be queried"
+    assert any("repos/horizon-rust/horizon/actions/runs?status=queued" in path for path in paths)
+
+
+def test_main_passes_the_repository_argument_through():
+    rw_targeting = load_runner_watch()
+    stub = StubGh()
+    rw_targeting.gh = stub
+    argv = sys.argv
+    sys.argv = ["runner_watch.py", "--repo", "Vaelmir/Horizon-Offline"]
+    try:
+        assert rw_targeting.main() == 0
+    finally:
+        sys.argv = argv
+    paths = api_paths(stub.calls)
+    assert any("repos/Vaelmir/Horizon-Offline/actions/runs?status=queued" in path for path in paths)
+    assert not any("repos/horizon-rust/horizon/actions" in path for path in paths)
 
 
 if __name__ == "__main__":
