@@ -184,13 +184,13 @@ jobs:
           cp dist/horizon-windows-x64.zip /tmp/neg-key/
           ( cd /tmp/neg-key && EPHEMERAL=yes bash "$GITHUB_WORKSPACE/tools/ci/sign_release.sh" nightly horizon-windows-x64.zip )
           if cargo run --locked --quiet -p horizon-release-sign -- verify \
-              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-key > out 2>&1; then
+              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-key > verify.out 2>&1; then
             echo "::error::an untrusted key was accepted"; exit 1
           else
             rc=$?
           fi
           [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
-          grep -q "signature doesn't match Horizon's release key" out ||
+          grep -q "signature doesn't match Horizon's release key" verify.out ||
             { echo "::error::expected the signature refusal"; exit 1; }
       - name: "Negative (reason-specific): wrong tag"
         env:
@@ -199,13 +199,13 @@ jobs:
           set -euo pipefail
           wrong="nightly-2026-12-03-deadbee"
           if cargo run --locked --quiet -p horizon-release-sign -- verify \
-              --repository "$GITHUB_REPOSITORY" --tag "$wrong" --signature SHA256SUMS.v2.sig dist > out 2>&1; then
+              --repository "$GITHUB_REPOSITORY" --tag "$wrong" --signature SHA256SUMS.v2.sig dist > verify.out 2>&1; then
             echo "::error::the wrong tag was accepted"; exit 1
           else
             rc=$?
           fi
           [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
-          grep -q "$wrong" out && grep -q "signature doesn't match" out ||
+          grep -q "$wrong" verify.out && grep -q "signature doesn't match" verify.out ||
             { echo "::error::expected refusal naming the wrong tag"; exit 1; }
       - name: "Negative (reason-specific): tampered SHA256SUMS"
         run: |
@@ -219,13 +219,13 @@ jobs:
             sed -i '1s/^./0/' /tmp/neg-tamper/SHA256SUMS
           fi
           if cargo run --locked --quiet -p horizon-release-sign -- verify \
-              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-tamper > out 2>&1; then
+              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-tamper > verify.out 2>&1; then
             echo "::error::a tampered manifest was accepted"; exit 1
           else
             rc=$?
           fi
           [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
-          grep -q "signature doesn't match Horizon's release key" out ||
+          grep -q "signature doesn't match Horizon's release key" verify.out ||
             { echo "::error::expected the signature-mismatch diagnostic"; exit 1; }
       - name: "Negative (reason-specific): absent signature"
         run: |
@@ -233,13 +233,13 @@ jobs:
           rm -rf /tmp/neg-nosig && mkdir -p /tmp/neg-nosig
           cp dist/horizon-windows-x64.zip dist/SHA256SUMS /tmp/neg-nosig/
           if cargo run --locked --quiet -p horizon-release-sign -- verify \
-              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-nosig > out 2>&1; then
+              --repository "$GITHUB_REPOSITORY" --tag nightly /tmp/neg-nosig > verify.out 2>&1; then
             echo "::error::an unsigned manifest was accepted"; exit 1
           else
             rc=$?
           fi
           [ "$rc" -eq 1 ] || { echo "::error::unexpected verifier exit code: $rc"; exit 1; }
-          grep -q "has no SHA256SUMS.sig" out || { echo "::error::expected the no-signature refusal"; exit 1; }
+          grep -q "has no SHA256SUMS.sig" verify.out || { echo "::error::expected the no-signature refusal"; exit 1; }
       # The complete signed bundle: package + manifest + both signatures - everything an
 # independent verifier needs to re-check the package against the committed fork trust anchor.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
