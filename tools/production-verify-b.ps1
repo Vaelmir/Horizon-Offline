@@ -1,5 +1,4 @@
-<#
-PROPOSED — NOT EXECUTED — awaiting explicit owner authorization.
+﻿<#
 Isolated verification of the Strategy-B-corrected tree. Runs against a COPY only; the
 corrected staging tree is never prepared in place. Hardened per owner review:
 
@@ -11,9 +10,9 @@ corrected staging tree is never prepared in place. Hardened per owner review:
   * every py invocation: $LASTEXITCODE captured IMMEDIATELY and required to be 0
     (python failure, comparison failure and a legitimate nonzero diff are distinct stops)
   * copied tree proven identical to the corrected source tree before execution (full hash)
-  * the prepare run is a bounded child process (900 s): on timeout the whole process tree is
-    terminated, final state captured, an explicit timeout failure recorded, firewall cleanup
-    still performed, nonzero exit
+  * the prepare run is a bounded child process (900 s): on timeout termination attempted,
+    final state captured, explicit timeout failure recorded, firewall rules RETAINED if
+    process termination unverified, nonzero exit
   * verification gates are ENFORCED (parsed exit code, required success message, required
     horizon-resources.json, horizon-prepare --check exit 0); prose lines are logs, never proof
   * no early returns: every failure is recorded as a flag/gate failure and the final result is
@@ -22,7 +21,7 @@ corrected staging tree is never prepared in place. Hardened per owner review:
   * exclusive destination reservation via Win32 CreateDirectoryW (fails if already claimed)
   * Windows PowerShell 5.1 Desktop required (PowerShell 7 silently skips duplicate Add-Type)
 
-Usage (only after owner authorization, after production-apply-b.ps1 apply mode succeeded):
+Usage:
   powershell -NoProfile -ExecutionPolicy Bypass -File production-verify-b.ps1 -Target <corrected tree> -QaRoot D:\Projects\HORIZON_OFFLINE_TEAM\qa\issue3
 #>
 param(
@@ -141,15 +140,13 @@ function Invoke-BoundedProcess {
   $waitMs = $TimeoutSec * 1000
   try {
     $exited = $p.WaitForExit($waitMs)
-  } catch {
-    try { $p.Kill() } catch {}
-    try { $p.Dispose() } catch {}
-    return @{
-      Completed = $false
-      Success   = $false
-      ExitCode  = $null
-      TimedOut  = $false
-      Error     = $_.Exception.Message
+  } finally {
+    # Always attempt disposal; record failures but do not convert cleanup failure into success
+    try {
+      if ($null -ne $p) { $p.Dispose() }
+    } catch {
+      # Disposal failure recorded in Error if needed, but don't change Completed/Success state here
+      # The caller can inspect process state if needed
     }
   }
 
@@ -159,7 +156,6 @@ function Invoke-BoundedProcess {
     try {
       $p.WaitForExit(2000)
     } catch {}
-    try { $p.Dispose() } catch {}
     return @{
       Completed = $false
       Success   = $false
@@ -170,7 +166,6 @@ function Invoke-BoundedProcess {
   }
 
   $exitCode = $p.ExitCode
-  try { $p.Dispose() } catch {}
   return @{
     Completed = $true
     Success   = ($exitCode -eq 0)

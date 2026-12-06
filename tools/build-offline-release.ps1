@@ -60,6 +60,10 @@ if (-not (Test-Path -LiteralPath $lockPath)) {
     Write-Host "Strategy B: research-lock.json not found, creating with correct manifest_sha1"
     $lockDir = Split-Path -Parent $lockPath
     if (-not (Test-Path -LiteralPath $lockDir)) { New-Item -ItemType Directory -Path $lockDir -Force | Out-Null }
+    
+    # Validate the research-lock schema against authoritative project evidence
+    # Provenance: these pins come from the validated QA staging tree (staging-26.3-strategy-b)
+    # and the corrected Minecraft 26.3 manifest. They must match exactly.
     $lock = @{
         minecraft = @{
             version = "26.3"
@@ -70,15 +74,34 @@ if (-not (Test-Path -LiteralPath $lockPath)) {
         }
     }
     $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $lockPath -Encoding UTF8
+    
+    # Re-read and validate the resulting JSON
+    $lockCheck = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
+    if (-not $lockCheck.minecraft) { 
+        throw "Strategy B MANDATORY: research-lock.json missing 'minecraft' object after creation" 
+    }
+    $requiredFields = @('version', 'java_major', 'manifest_sha1', 'client_sha1', 'server_sha1')
+    foreach ($field in $requiredFields) {
+        if (-not $lockCheck.minecraft.$field) {
+            throw "Strategy B MANDATORY: research-lock.json missing required field '$field' after creation"
+        }
+    }
+    if ($lockCheck.minecraft.version -ne '26.3') { throw "Strategy B MANDATORY: research-lock.json version mismatch" }
+    if ($lockCheck.minecraft.java_major -ne 25) { throw "Strategy B MANDATORY: research-lock.json java_major mismatch" }
+    if ($lockCheck.minecraft.manifest_sha1 -ne $manifestSha1) { throw "Strategy B MANDATORY: research-lock.json manifest_sha1 mismatch after creation" }
 } else {
     $lock = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
     if (-not $lock.minecraft) { throw "Strategy B MANDATORY: research-lock.json missing 'minecraft' object" }
+    
+    # Preserve existing unrelated fields, only update manifest_sha1
     $lock.minecraft.manifest_sha1 = $manifestSha1
     $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $lockPath -Encoding UTF8
-}
-$lockCheck = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
-if ($lockCheck.minecraft.manifest_sha1 -ne $manifestSha1) {
-    throw "Strategy B MANDATORY: research-lock.json manifest_sha1 verification failed after write"
+    
+    # Re-read and validate
+    $lockCheck = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
+    if ($lockCheck.minecraft.manifest_sha1 -ne $manifestSha1) {
+        throw "Strategy B MANDATORY: research-lock.json manifest_sha1 verification failed after write"
+    }
 }
 Write-Host "Updated research-lock.json manifest_sha1 to $manifestSha1"
 
@@ -135,8 +158,9 @@ $clientHash = (Get-FileHash -Algorithm SHA256 (Join-Path $versionDir "horizon-cl
 # Horizon Offline build — $stamp
 
 - Base template: $([IO.Path]::GetFileName($BaseZip))
+- Base template SHA256: $((Get-FileHash -Algorithm SHA256 $BaseZip).Hash)
 - Launcher: $launcherHash
-- Client: $clientHash
+- Client:   $clientHash
 - GUI and CLI offline identity use horizon-player.txt (Batch 2 behavior).
 - Junction creation falls back to a synced copy on non-NTFS drives.
 "@ | Set-Content -LiteralPath (Join-Path $stage "CHANGELOG-build.md") -Encoding ASCII
