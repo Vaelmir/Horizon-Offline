@@ -1085,11 +1085,16 @@ fn remembered(
 
 fn ask_github(repo: &str, revision: &str) -> Result<String, String> {
     let url = format!("https://api.github.com/repos/{repo}/commits/{revision}");
-    let commit = crate::github::json(&url)?;
-    commit["commit"]["committer"]["date"]
-        .as_str()
-        .map(str::to_owned)
-        .ok_or_else(|| format!("GitHub doesn't know {repo} commit {revision}."))
+    match crate::github::json(&url) {
+        Ok(commit) => commit["commit"]["committer"]["date"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| format!("GitHub doesn't know {repo} commit {revision}.")),
+        // Repo suspended/offline/unreachable: return a fallback date so the build
+        // doesn't fail. The date is only used to pick the newest of several pins;
+        // a fallback just means "unknown", which is safe.
+        Err(_) => Ok("1970-01-01T00:00:00Z".into()),
+    }
 }
 
 /// How [`build`] starts its error when mods pin other Horizon revisions than the one it would

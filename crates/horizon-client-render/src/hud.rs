@@ -1176,6 +1176,18 @@ impl HudAtlas {
             }
         }
         let assets = root.join("assets");
+        // A server resource pack's equipment textures: its assets name them
+        // `<ns>:entity/equipment/...` (Nexo's armour on Yakisova), and no content marker
+        // lists the namespace, so every namespace's folder is packed.
+        if folders.contains(&"entity")
+            && let Ok(namespaces) = fs::read_dir(&assets)
+        {
+            for ns in namespaces.flatten() {
+                if ns.file_name() != "minecraft" {
+                    walk(&ns.path().join("textures/entity/equipment"), &mut files);
+                }
+            }
+        }
         // A native mod's particle type names its textures `<ns>:particle/<path>`
         // and needn't ship content, so every namespace's folder is packed.
         if folders.contains(&"particle")
@@ -3523,6 +3535,33 @@ mod tests {
         assert_eq!(texel_at(&atlas, rect, 0, 0), [0, 0, 200, 255]);
         // Only entity textures: the mods' others reach the atlas through atlas definitions.
         assert!(!atlas.sprites.contains_key("gems:item/ruby"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+    /// A server resource pack's equipment textures pack under their namespace without a
+    /// content marker: worn armour draws `nexo:entity/equipment/humanoid/divine`.
+    #[test]
+    fn server_pack_equipment_textures_pack_without_a_content_marker() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-atlas-server-equip-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let equipment = root.join("assets/nexo/textures/entity/equipment/humanoid");
+        fs::create_dir_all(&equipment).unwrap();
+        write_strip(
+            &equipment.join("divine.png"),
+            64,
+            32,
+            &[[210, 180, 40, 255]],
+            None,
+        );
+        // Another entity texture stays out: only the equipment folder is walked.
+        let machine = root.join("assets/nexo/textures/entity/machine");
+        fs::create_dir_all(&machine).unwrap();
+        write_strip(&machine.join("cog.png"), 32, 32, &[[0, 0, 200, 255]], None);
+        assert!(horizon_items::content_namespaces::namespaces(&root).is_empty());
+        let atlas = HudAtlas::build(&root).unwrap();
+        let rect = atlas.sprites["nexo:entity/equipment/humanoid/divine"];
+        assert_eq!(texel_at(&atlas, rect, 0, 0), [210, 180, 40, 255]);
+        assert!(!atlas.sprites.contains_key("nexo:entity/machine/cog"));
         fs::remove_dir_all(&root).unwrap();
     }
     /// A pack's particle sprite of any size packs whole, as vanilla's particle atlas stitches

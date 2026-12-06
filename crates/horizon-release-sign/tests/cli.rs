@@ -1,5 +1,5 @@
 //! The release steps as release.yml runs them: `sums`, tools/ci/sign_release.sh (OpenSSL), `verify`.
-use horizon_release_sign::{SIGNATURE, SIGNATURE_V2, SUMS, SigningKey, trusted_keys};
+use horizon_release_sign::{SIGNATURE, SIGNATURE_V2, SUMS, SigningKey};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
@@ -97,14 +97,80 @@ fn a_signature_made_like_openssls_checks_and_tampering_fails() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Publishing is fail-closed: an unsigned release is refused for every repository, a repository
+/// with no trusted key is refused even with a signature present, and a malformed key is refused.
 #[test]
-fn unsigned_releases_go_out_only_until_a_key_is_listed() {
-    let dir = folder("unsigned");
-    assert_eq!(
-        verify(&dir, &["--publishing"]).status.success(),
-        trusted_keys().is_empty()
+fn publishing_fails_closed_without_a_trusted_repository_key() {
+    let dir = folder("closed");
+    // Unsigned: refused for the default (upstream) and the fork's repository, publishing or not.
+    assert!(!verify(&dir, &["--publishing"]).status.success());
+    assert!(
+        !verify(
+            &dir,
+            &["--publishing", "--repository", "Vaelmir/Horizon-Offline"]
+        )
+        .status
+        .success()
     );
     assert!(!verify(&dir, &[]).status.success());
+    // A repository with no keys is refused even when a signature file is there.
+    let (key, _) = SigningKey::generate().unwrap();
+    let sums = std::fs::read(dir.join(SUMS)).unwrap();
+    std::fs::write(dir.join(SIGNATURE), key.sign(TAG, &sums) + "\n").unwrap();
+    let out = verify(&dir, &["--publishing", "--repository", "someone/else"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("no trusted release keys"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    // A malformed --key is refused too, before anything is checked.
+    let out = verify(&dir, &["--publishing", "--key", "bm90IGEga2V5"]);
+    assert!(!out.status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The dry run's ephemeral key still verifies, and `--repository` names a repository or fails.
+#[test]
+fn an_ephemeral_key_verifies_and_the_repository_argument_is_validated() {
+    let dir = folder("ephemeral-arg");
+    let (key, _) = SigningKey::generate().unwrap();
+    let sums = std::fs::read(dir.join(SUMS)).unwrap();
+    std::fs::write(dir.join(SIGNATURE), key.sign(TAG, &sums) + "\n").unwrap();
+    let public = key.public_base64();
+    // An explicit --key is checked against itself, whatever repository is named.
+    assert!(
+        verify(
+            &dir,
+            &[
+                "--publishing",
+                "--repository",
+                "Vaelmir/Horizon-Offline",
+                "--key",
+                public.as_str()
+            ]
+        )
+        .status
+        .success()
+    );
+    // Without it, the signature must come from the named repository's own keys: a stranger's is
+    // refused for the fork.
+    assert!(
+        !verify(
+            &dir,
+            &["--publishing", "--repository", "Vaelmir/Horizon-Offline"]
+        )
+        .status
+        .success()
+    );
+    // And the repository argument itself is validated before anything is read.
+    let out = verify(&dir, &["--publishing", "--repository", "not-a-repo"]);
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("owner/name"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

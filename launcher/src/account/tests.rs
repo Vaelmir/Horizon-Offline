@@ -1218,8 +1218,66 @@ fn the_java_edition_plays_as_an_owner_even_offline() {
 fn secrets_file(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("horizon-secrets-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    dir.join("launcher").join(SECRETS_FILE)
+    dir.join("launcher").join(super::SECRETS_FILE)
 }
+
+/// Offline UUIDs are deterministic Minecraft-compatible name-based UUIDs (v3, IETF variant).
+/// Expected values were independently computed (MD5 of "OfflinePlayer:<name>", version bits 3,
+/// variant bits 10) and match Minecraft's `UUID.nameUUIDFromBytes`.
+#[test]
+fn offline_uuid_is_deterministic_and_minecraft_compatible() {
+    use super::Accounts;
+
+    let cases: &[(&str, &str)] = &[
+        ("Steve", "5627dd98-e6be-3c21-b8a8-e92344183641"),
+        ("Alex", "36532b5e-c442-3dbb-a24c-c7e55d0f979a"),
+        ("TestPlayer", "bb77495a-a740-3169-a238-69654c8bd2c1"),
+        ("abc", "3d5cec06-bd15-31fa-982f-5dac8c06f1c7"),
+        ("a", "52428a0e-1e30-3cb1-976c-e728b2614047"),
+        ("OfflinePlayer", "cb7ecbf7-173e-3942-8f9f-b92995eab3d0"),
+    ];
+
+    for (name, expected) in cases {
+        let uuid = Accounts::offline_uuid(name);
+        assert_eq!(
+            uuid, *expected,
+            "offline_uuid({name}) should be {expected}"
+        );
+    }
+
+    // Same name always produces the same UUID.
+    assert_eq!(
+        Accounts::offline_uuid("Steve"),
+        Accounts::offline_uuid("Steve")
+    );
+
+    // Different names produce different UUIDs.
+    assert_ne!(
+        Accounts::offline_uuid("Steve"),
+        Accounts::offline_uuid("Alex")
+    );
+
+    // Username casing is handled consistently (case-sensitive input).
+    assert_ne!(
+        Accounts::offline_uuid("Steve"),
+        Accounts::offline_uuid("STEVE")
+    );
+}
+
+/// The md5 helper produces the expected digest for a known input.
+/// Raw MD5 of "OfflinePlayer:Steve" (before version/variant bit setting).
+#[test]
+fn md5_known_value() {
+    use super::md5;
+    let digest = md5(b"OfflinePlayer:Steve");
+    let hex: String = digest.iter().map(|b| format!("{:02x}", b)).collect();
+    assert_eq!(
+        hex,
+        "5627dd98e6bebc21f8a8e92344183641",
+        "MD5 of OfflinePlayer:Steve"
+    );
+}
+
 
 fn remove_secrets_dir(path: &Path) {
     let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());

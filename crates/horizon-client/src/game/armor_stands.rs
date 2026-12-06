@@ -297,17 +297,19 @@ impl Game<'_> {
                 Some(s) => horizon_client::item_sync::equippable(s, self.res.items()),
                 None => horizon_client::item_sync::item_equippable(item, self.res.items()),
             };
-            let asset = match equippable
-                .filter(|e| e.slot == slot)
-                .and_then(|e| e.asset_id)
-            {
-                Some(asset) => asset,
+            let asset = match stack
+                .and_then(|s| Self::model_asset(s, slot, assets))
+                .or_else(|| {
+                    equippable
+                        .filter(|e| e.slot == slot)
+                        .and_then(|e| e.asset_id)
+                })
                 // Nexo custom armour can arrive without an equippable asset id; its item
                 // name still names the equipment asset the pack ships (`nexo:divine`).
-                None => match Self::custom_asset(item, slot, assets) {
-                    Some(asset) => asset,
-                    None => continue,
-                },
+                .or_else(|| Self::custom_asset(item, slot, assets))
+            {
+                Some(asset) => asset,
+                None => continue,
             };
             let kind = if layer == "leggings" {
                 "humanoid_leggings"
@@ -360,6 +362,19 @@ impl Game<'_> {
         }
         out
     }
+    /// The equipment asset a server's custom armour names through its item model: its base
+    /// item is a plain vanilla one (`minecraft:leather_chestplate`) whose
+    /// `minecraft:item_model` names a custom item (`nexo:divine_chestplate`), and that name
+    /// names the equipment asset the pack ships (`nexo:divine`). Only a model outside
+    /// `minecraft:` counts: vanilla draws worn armour from `equippable`, and a vanilla model
+    /// id is the item's own inventory sprite.
+    fn model_asset(stack: &ItemStack, slot: &str, assets: &ArmorStandAssets) -> Option<String> {
+        let model = horizon_client::save::text(stack.data()?.other("minecraft:item_model"))?;
+        let (namespace, _) = model
+            .split_once(':')
+            .unwrap_or(("minecraft", model.as_str()));
+        (namespace != "minecraft").then(|| Self::custom_asset(&model, slot, assets))?
+    }
     /// The equipment asset a Nexo-style custom armour item names when the stack has no
     /// `equippable` component: `nexo:mythical_chestplate` -> `nexo:mythical`.
     fn custom_asset(item: &str, slot: &str, assets: &ArmorStandAssets) -> Option<String> {
@@ -373,16 +388,13 @@ impl Game<'_> {
         let name = item.rsplit(':').next()?;
         let base = name.strip_suffix(&format!("_{suffix}"))?;
         let (namespace, _) = item.split_once(':').unwrap_or(("minecraft", item));
-        for asset in [
+        [
             format!("nexo:{base}"),
             format!("{namespace}:{base}"),
             format!("minecraft:{base}"),
-        ] {
-            if assets.equipment.contains_key(&asset) {
-                return Some(asset);
-            }
-        }
-        None
+        ]
+        .into_iter()
+        .find(|asset| assets.equipment.contains_key(asset))
     }
 
     /// `PalettedTextureManager.getOrPrepare` for the trims drawn this frame
@@ -2711,5 +2723,76 @@ mod postbaseline_lodestone_controls {
                 .collect::<std::collections::HashSet<_>>(),
             chunks
         );
+    }
+}
+
+#[cfg(test)]
+mod asset_tests {
+    use super::*;
+    use horizon_world::nbt::Tag;
+
+    /// A pack root with Nexo's two equipment assets, and the assets loaded from it.
+    fn nexo_assets() -> (std::path::PathBuf, ArmorStandAssets) {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!(
+            "horizon-armor-assets-{}-{next}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let equipment = root.join("assets/nexo/equipment");
+        std::fs::create_dir_all(&equipment).unwrap();
+        for name in ["divine", "mythical"] {
+            std::fs::write(
+                equipment.join(format!("{name}.json")),
+                format!("{{\"layers\": {{\"humanoid\": [{{\"texture\": \"nexo:{name}\"}}]}}}}"),
+            )
+            .unwrap();
+        }
+        let assets = ArmorStandAssets::load(&root, None);
+        (root, assets)
+    }
+
+    fn worn(item: &str, model: &str) -> ItemStack {
+        let mut stack = ItemStack::new(item, 1);
+        stack
+            .data_mut()
+            .set_other("minecraft:item_model", Some(Tag::String(model.into())));
+        stack
+    }
+
+    #[test]
+    fn a_custom_item_model_names_the_equipment_asset() {
+        let (root, assets) = nexo_assets();
+        // A server's armour is a plain vanilla item whose item model names a custom item.
+        let divine = worn("minecraft:leather_chestplate", "nexo:divine_chestplate");
+        assert_eq!(
+            Game::model_asset(&divine, "chest", &assets).as_deref(),
+            Some("nexo:divine")
+        );
+        let boots = worn("minecraft:leather_boots", "nexo:mythical_boots");
+        assert_eq!(
+            Game::model_asset(&boots, "feet", &assets).as_deref(),
+            Some("nexo:mythical")
+        );
+        // Vanilla's own model id is the inventory sprite, not an equipment asset.
+        let plain = worn(
+            "minecraft:leather_chestplate",
+            "minecraft:leather_chestplate",
+        );
+        assert_eq!(Game::model_asset(&plain, "chest", &assets), None);
+        // A model without an equipment asset leaves the armour to `equippable`.
+        let sword = worn("minecraft:leather_chestplate", "nexo:divine_sword");
+        assert_eq!(Game::model_asset(&sword, "chest", &assets), None);
+        // The item id itself still names the asset when the stack has no model component.
+        assert_eq!(
+            Game::custom_asset("nexo:mythical_leggings", "legs", &assets).as_deref(),
+            Some("nexo:mythical")
+        );
+        assert_eq!(
+            Game::custom_asset("minecraft:iron_chestplate", "chest", &assets),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

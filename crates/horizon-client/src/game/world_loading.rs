@@ -185,7 +185,7 @@ impl WorldRequest {
         // under the offline profile moves its owner to the account at open — the player
         // file, its `UUID` and level.dat's `singleplayer_uuid`. Its entities follow as
         // their chunks load (`owner_migration`, `entity_nbt::migrate_player_uuid`).
-        let owner_migration = owner.and_then(|(player, account)| {
+        let owner_migration = owner.and_then(|(_, account)| {
             // The world's stored owner, not the name we were given: a world made under an
             // older offline name migrates to the selected one at open.
             let old = level

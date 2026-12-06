@@ -8,11 +8,13 @@
 //!
 //! `verify` checks SHA256SUMS.sig (or `--signature`, e.g. a Nightly's SHA256SUMS.v2.sig with
 //! `--tag nightly-<date>-<commit>`) and every file SHA256SUMS lists with the keys built in from
-//! release-keys.txt (or `--key`), as the launcher does. With `--publishing` (release.yml) a release
-//! may go out unsigned, or signed with a key nobody can check yet, only while release-keys.txt
-//! lists no key; once it lists one, anything launchers would refuse fails the release.
+//! release-keys.txt for `--repository` (or `--key`), as the launcher does for the repository it
+//! downloads from. Publishing is fail-closed: a repository with no trusted key, a missing
+//! signature or a bad one fails the release — nothing goes out unchecked.
 
-use horizon_release_sign::{SIGNATURE, SUMS, Sha256, SigningKey, parse_keys, trusted_keys, verify};
+use horizon_release_sign::{
+    SIGNATURE, SUMS, Sha256, SigningKey, parse_keys, trusted_keys_for, verify,
+};
 use std::io::{IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -23,8 +25,9 @@ fn main() -> ExitCode {
         Some("verify") => check_folder(&args[1..]),
         Some("keygen") => keygen(&args[1..]),
         _ => Err(
-            "usage: horizon-release-sign verify --tag <tag> [--key <base64>]... [--signature <file>] \
-             [--publishing] <folder> | keygen --public-out <file>"
+            "usage: horizon-release-sign verify --tag <tag> [--key <base64>]... \
+             [--repository <owner/name>] [--signature <file>] [--publishing] <folder> \
+             | keygen --public-out <file>"
                 .into(),
         ),
     };
@@ -77,6 +80,16 @@ fn file_hash(path: &Path) -> Result<String, String> {
 fn check_folder(args: &[String]) -> Result<(), String> {
     let (tag, rest) = tag_of(args)?;
     let (keys, rest) = options(&rest, "--key");
+    let (repositories, rest) = options(&rest, "--repository");
+    let repository = repositories
+        .first()
+        .map(String::as_str)
+        .unwrap_or("horizon-rust/horizon");
+    if !is_repository(repository) {
+        return Err(format!(
+            "--repository {repository:?} is not owner/name, so its release keys can't be selected"
+        ));
+    }
     let (signature_file, rest) = options(&rest, "--signature");
     let signature_file = signature_file
         .into_iter()
@@ -93,27 +106,29 @@ fn check_folder(args: &[String]) -> Result<(), String> {
             .find(|a| *a != "--publishing")
             .ok_or("verify needs the release's folder")?,
     );
+    // The publishing repository's own keys, as the launcher resolves them: never the union of every
+    // repository's, and never a pass when the repository has none.
     let keys = if keys.is_empty() {
-        trusted_keys()
+        let keys = trusted_keys_for(repository);
+        if keys.is_empty() {
+            return Err(if publishing {
+                format!(
+                    "{repository} has no trusted release keys built in: refusing to publish \
+                     (release-keys.txt needs a [{repository}] section)"
+                )
+            } else {
+                format!(
+                    "{repository} has no trusted release keys built in, so its downloads can't be checked"
+                )
+            });
+        }
+        keys
     } else {
         parse_keys(&keys.join("\n"))?
     };
     let sums = std::fs::read(folder.join(SUMS)).map_err(|e| format!("{SUMS}: {e}"))?;
     let listed = match std::fs::read_to_string(folder.join(&signature_file)) {
-        Ok(signature) if !keys.is_empty() => verify(&tag, &sums, &signature, &keys)?,
-        Ok(_) if publishing => {
-            println!(
-                "::warning::{tag}: signed, but release-keys.txt lists no key yet, so launchers can't check it"
-            );
-            horizon_release_sign::parse_sums(&String::from_utf8_lossy(&sums))?
-        }
-        Err(_) if publishing && keys.is_empty() => {
-            println!(
-                "::warning::{tag}: published with {SUMS} but unsigned: release-keys.txt lists no key yet"
-            );
-            horizon_release_sign::parse_sums(&String::from_utf8_lossy(&sums))?
-        }
-        Ok(_) => return Err("no key to check the signature with".into()),
+        Ok(signature) => verify(&tag, &sums, &signature, &keys)?,
         Err(_) => {
             return Err(format!(
                 "{tag} has no {signature_file}: launchers would refuse it (is the release environment's \
@@ -126,6 +141,22 @@ fn check_folder(args: &[String]) -> Result<(), String> {
     }
     println!("{tag}: {} files match {SUMS}", listed.len());
     Ok(())
+}
+
+/// Whether `text` names a repository as GitHub does, `owner/name`.
+fn is_repository(text: &str) -> bool {
+    let Some((owner, name)) = text.split_once('/') else {
+        return false;
+    };
+    let part = |part: &str| {
+        !part.is_empty()
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+    };
+    part(owner) && part(name)
 }
 
 /// Prints a new private key to stdout, which must be a pipe (into `gh secret set`), never a

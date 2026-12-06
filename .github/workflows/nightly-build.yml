@@ -212,17 +212,18 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: The signatures, checked as launchers check them
+      - name: The signatures, checked with this repository's keys, as launchers check them
         env:
           EPHEMERAL: ${{ needs.pick.outputs.dry_run == 'true' && 'yes' || '' }}
           DATE: ${{ needs.pick.outputs.date }}
           SHORT: ${{ needs.pick.outputs.short }}
         run: |
           key=(); [[ -n "$EPHEMERAL" ]] && key=(--key "$(cat dist/ephemeral.pub)")
-          cargo run --locked --quiet -p horizon-release-sign -- verify --tag nightly --publishing "${key[@]}" dist
+          cargo run --locked --quiet -p horizon-release-sign -- verify --tag nightly \
+            --repository "$GITHUB_REPOSITORY" --publishing "${key[@]}" dist
           # The version's own signature, which current launchers require: the title below names the same version.
           cargo run --locked --quiet -p horizon-release-sign -- verify --tag "nightly-${DATE}-${SHORT}" \
-            --signature SHA256SUMS.v2.sig --publishing "${key[@]}" dist
+            --repository "$GITHUB_REPOSITORY" --signature SHA256SUMS.v2.sig --publishing "${key[@]}" dist
       - name: Ready to publish (the smoke test drew a world, no release-blocker is open)
         # Right before publishing, as for a release: an issue labelled while the builds ran still holds it. A dry run
         # only reports what a real run would do (that is how a blocker's fix is tried).

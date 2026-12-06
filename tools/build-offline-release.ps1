@@ -1,15 +1,24 @@
 param(
-    [string]$BaseZip = (Join-Path $PSScriptRoot "..\dist\horizon-windows-x64-release-batch2-offline-v10.zip"),
+    [string]$BaseZip,
     [string]$OutDir = (Join-Path $PSScriptRoot "..\dist")
 )
 $ErrorActionPreference = 'Stop'
 
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
+# The newest offline build is the template: it carries the native mods, assets and
+# launcher the game folder is paired with. Pass -BaseZip to build from another one.
+if (-not $BaseZip) {
+    $BaseZip = (Get-ChildItem -LiteralPath $OutDir -Filter "horizon-windows-x64-release-offline-*.zip" |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1).FullName
+}
+if (-not $BaseZip) {
+    throw "No offline ZIP to build from: pass -BaseZip <path>"
+}
 $BaseZip = (Resolve-Path $BaseZip).Path
 if (-not (Test-Path -LiteralPath $BaseZip)) {
     throw "Template ZIP not found: $BaseZip"
 }
-New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 
 Write-Host "Building horizon-client (release)..."
 $ErrorActionPreference = 'Continue'
