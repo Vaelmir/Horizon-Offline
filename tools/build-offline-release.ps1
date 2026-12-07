@@ -28,12 +28,18 @@ if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = 'Stop'; throw "horizon-offic
 Write-Host "Building horizon-launcher (release)..."
 cargo build --release --manifest-path (Join-Path $root "launcher\Cargo.toml")
 if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = 'Stop'; throw "horizon-launcher build failed" }
+
+Write-Host "Building horizon-prepare (release)..."
+cargo build --release -p horizon-prepare --manifest-path (Join-Path $root "Cargo.toml")
+if ($LASTEXITCODE -ne 0) { $ErrorActionPreference = 'Stop'; throw "horizon-prepare build failed" }
 $ErrorActionPreference = 'Stop'
 
 $client = Join-Path $root "target\release\horizon-official.exe"
 $launcher = Join-Path $root "launcher\target\release\horizon-launcher.exe"
+$prepare = Join-Path $root "target\release\horizon-prepare.exe"
 if (-not (Test-Path -LiteralPath $client)) { throw "Missing $client" }
 if (-not (Test-Path -LiteralPath $launcher)) { throw "Missing $launcher" }
+if (-not (Test-Path -LiteralPath $prepare)) { throw "Missing $prepare" }
 
 $stage = Join-Path $env:TEMP ("horizon-offline-build-" + $PID)
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
@@ -49,61 +55,90 @@ if (-not (Test-Path -LiteralPath $bundledManifest)) {
     throw "Strategy B MANDATORY: Bundled manifest not found at $bundledManifest - cannot produce corrected package"
 }
 Copy-Item -LiteralPath $bundledManifest -Destination $linkedManifest -Force
-$manifestSha1 = (Get-FileHash -Algorithm SHA1 -LiteralPath $linkedManifest).Hash
+$manifestSha1 = (Get-FileHash -Algorithm SHA1 -LiteralPath $linkedManifest).Hash.ToLowerInvariant()
 if ($manifestSha1 -ne '1b9e8c024b5f63994b6fe842d1adec0ea25bc264') {
     throw "Strategy B MANDATORY: Bundled manifest SHA1 mismatch. Expected 1b9e8c024b5f63994b6fe842d1adec0ea25bc264, got $manifestSha1"
+}
+
+# Authoritative research-lock integrity pins (provenance: the validated corrected Minecraft 26.3
+# manifest and its bundled FreeType JAR, confirmed against QA evidence). These pins are required
+# on both the existing-lock and fallback paths; a pin that cannot be established fails closed.
+$expectedClientSha1 = 'e877b6a07acd633fb3bb475002175cec036e7b87'
+$expectedServerSha1 = '33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c'
+$requiredLockFields = @('version', 'java_major', 'manifest_sha1', 'client_sha1', 'server_sha1')
+
+function Test-LockPin([string]$Value, [string]$Name) {
+    if ([string]::IsNullOrEmpty($Value)) {
+        throw "Strategy B MANDATORY: research-lock.json integrity pin '$Name' cannot be established - failing closed"
+    }
+    if ($Value.Length -ne 40 -or $Value -notmatch '^[0-9a-fA-F]{40}$') {
+        throw "Strategy B MANDATORY: research-lock.json pin '$Name' is not a 40-hex SHA-1: $Value"
+    }
+}
+
+function Invoke-LockValidation($lockCheck, [string]$manifestSha1) {
+    if (-not $lockCheck.minecraft) {
+        throw "Strategy B MANDATORY: research-lock.json missing 'minecraft' object"
+    }
+    foreach ($field in $requiredLockFields) {
+        if (-not $lockCheck.minecraft.PSObject.Properties.Name -contains $field) {
+            throw "Strategy B MANDATORY: research-lock.json missing required field '$field'"
+        }
+        if ([string]::IsNullOrEmpty($lockCheck.minecraft.$field)) {
+            throw "Strategy B MANDATORY: research-lock.json required field '$field' is empty"
+        }
+    }
+    if ($lockCheck.minecraft.version -ne '26.3') { throw "Strategy B MANDATORY: research-lock.json version mismatch: $($lockCheck.minecraft.version)" }
+    if ($lockCheck.minecraft.java_major -ne 25) { throw "Strategy B MANDATORY: research-lock.json java_major mismatch: $($lockCheck.minecraft.java_major)" }
+    if ($lockCheck.minecraft.manifest_sha1 -ne $manifestSha1) { throw "Strategy B MANDATORY: research-lock.json manifest_sha1 mismatch: $($lockCheck.minecraft.manifest_sha1)" }
+    Test-LockPin -Value $lockCheck.minecraft.client_sha1 -Name 'client_sha1'
+    Test-LockPin -Value $lockCheck.minecraft.server_sha1 -Name 'server_sha1'
+    if ($lockCheck.minecraft.client_sha1 -ne $expectedClientSha1) {
+        throw "Strategy B MANDATORY: research-lock.json client_sha1 mismatch: $($lockCheck.minecraft.client_sha1)"
+    }
+    if ($lockCheck.minecraft.server_sha1 -ne $expectedServerSha1) {
+        throw "Strategy B MANDATORY: research-lock.json server_sha1 mismatch: $($lockCheck.minecraft.server_sha1)"
+    }
 }
 
 # Update research-lock.json with the correct manifest_sha1
 $lockPath = Join-Path $stage "versions\26.3\research-lock.json"
 if (-not (Test-Path -LiteralPath $lockPath)) {
-    Write-Host "Strategy B: research-lock.json not found, creating with correct manifest_sha1"
+    Write-Host "Strategy B: research-lock.json not found, creating with correct manifest_sha1 and integrity pins"
     $lockDir = Split-Path -Parent $lockPath
     if (-not (Test-Path -LiteralPath $lockDir)) { New-Item -ItemType Directory -Path $lockDir -Force | Out-Null }
-    
-    # Validate the research-lock schema against authoritative project evidence
-    # Provenance: these pins come from the validated QA staging tree (staging-26.3-strategy-b)
-    # and the corrected Minecraft 26.3 manifest. They must match exactly.
+
     $lock = @{
         minecraft = @{
             version = "26.3"
             java_major = 25
             manifest_sha1 = $manifestSha1
-            client_sha1 = "e877b6a07acd633fb3bb475002175cec036e7b87"
-            server_sha1 = "33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c"
+            client_sha1 = $expectedClientSha1
+            server_sha1 = $expectedServerSha1
         }
     }
-    $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $lockPath -Encoding UTF8
-    
-    # Re-read and validate the resulting JSON
+    $json = $lock | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText($lockPath, $json, [System.Text.UTF8Encoding]::new($false))
+
     $lockCheck = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
-    if (-not $lockCheck.minecraft) { 
-        throw "Strategy B MANDATORY: research-lock.json missing 'minecraft' object after creation" 
-    }
-    $requiredFields = @('version', 'java_major', 'manifest_sha1', 'client_sha1', 'server_sha1')
-    foreach ($field in $requiredFields) {
-        if (-not $lockCheck.minecraft.$field) {
-            throw "Strategy B MANDATORY: research-lock.json missing required field '$field' after creation"
-        }
-    }
-    if ($lockCheck.minecraft.version -ne '26.3') { throw "Strategy B MANDATORY: research-lock.json version mismatch" }
-    if ($lockCheck.minecraft.java_major -ne 25) { throw "Strategy B MANDATORY: research-lock.json java_major mismatch" }
-    if ($lockCheck.minecraft.manifest_sha1 -ne $manifestSha1) { throw "Strategy B MANDATORY: research-lock.json manifest_sha1 mismatch after creation" }
+    Invoke-LockValidation -lockCheck $lockCheck -manifestSha1 $manifestSha1
 } else {
     $lock = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
     if (-not $lock.minecraft) { throw "Strategy B MANDATORY: research-lock.json missing 'minecraft' object" }
-    
+
     # Preserve existing unrelated fields, only update manifest_sha1
     $lock.minecraft.manifest_sha1 = $manifestSha1
-    $lock | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $lockPath -Encoding UTF8
-    
-    # Re-read and validate
+    $json = $lock | ConvertTo-Json -Depth 5
+    [System.IO.File]::WriteAllText($lockPath, $json, [System.Text.UTF8Encoding]::new($false))
+
     $lockCheck = Get-Content -LiteralPath $lockPath | ConvertFrom-Json
-    if ($lockCheck.minecraft.manifest_sha1 -ne $manifestSha1) {
-        throw "Strategy B MANDATORY: research-lock.json manifest_sha1 verification failed after write"
-    }
+    Invoke-LockValidation -lockCheck $lockCheck -manifestSha1 $manifestSha1
 }
 Write-Host "Updated research-lock.json manifest_sha1 to $manifestSha1"
+
+# Mark the bundled 26.3 version as installed so the launcher's version resolution (which
+# requires the .installed completion marker) recognizes it for horizon-launcher prepare.
+New-Item -ItemType File -Path (Join-Path $stage "versions\26.3\.installed") -Force | Out-Null
 
 # Verify the corrected linked manifest has the correct FreeType coordinate
 $correctedManifest = Get-Content -LiteralPath $linkedManifest -Raw | ConvertFrom-Json
@@ -138,6 +173,16 @@ Copy-Item -LiteralPath $launcher -Destination $baseLauncher -Force
 $versionDir = Join-Path $stage "versions\26.3"
 if (-not (Test-Path -LiteralPath $versionDir)) { throw "Template has no versions\26.3 folder" }
 Copy-Item -LiteralPath $client -Destination (Join-Path $versionDir "horizon-client.exe") -Force
+Copy-Item -LiteralPath $prepare -Destination (Join-Path $versionDir "horizon-prepare.exe") -Force
+$prepareToolsSrc = Join-Path $root "tools"
+$prepareToolsDst = Join-Path $versionDir "tools"
+if (Test-Path -LiteralPath $prepareToolsSrc) {
+    if (Test-Path -LiteralPath $prepareToolsDst) { Remove-Item -LiteralPath $prepareToolsDst -Recurse -Force }
+    Copy-Item -LiteralPath $prepareToolsSrc -Destination $prepareToolsDst -Recurse -Force
+    Write-Host "Copied prepare tools to $prepareToolsDst"
+} else {
+    Write-Warning "Prepare tools not found at $prepareToolsSrc"
+}
 
 # Include the parity source tree so the launcher can verify preparers between versions
 # (legacy_fingerprint/same_preparer read mods/horizon/src/test/java/.../parity).

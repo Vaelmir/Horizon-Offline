@@ -37,6 +37,8 @@ $run = "$QaRoot\runs\prod-verify-$stamp"
 $jdk = "$QaRoot\java\jdk25\jdk-25.0.5.1+2"
 $log = "$QaRoot\evidence\production-verify-$stamp.log"
 $timeoutSec = 900
+# Process-tree containment is not independently assessed; preserve this unless evidence justifies stronger language.
+$script:FULL_RUN_CONTAINMENT = 'NOT_ASSESSED'
 
 function Log($m) { $m | Tee-Object -FilePath $log -Append | Write-Host }
 function StopWith($m) { $script:gateFailed = $true; Log "STOP: $m" }
@@ -138,15 +140,22 @@ function Invoke-BoundedProcess {
   }
 
   $waitMs = $TimeoutSec * 1000
+  $exitCode = $null
+  $exited = $false
+  $disposeError = $null
   try {
     $exited = $p.WaitForExit($waitMs)
+    if ($exited) {
+      # Read ExitCode only after confirmed completion, BEFORE disposal.
+      $exitCode = $p.ExitCode
+    }
   } finally {
-    # Always attempt disposal; record failures but do not convert cleanup failure into success
+    # Always attempt disposal AFTER the exit code has been read; record failures but
+    # never convert a disposal failure into a success or mask the real exit code.
     try {
       if ($null -ne $p) { $p.Dispose() }
     } catch {
-      # Disposal failure recorded in Error if needed, but don't change Completed/Success state here
-      # The caller can inspect process state if needed
+      $disposeError = $_.Exception.Message
     }
   }
 
@@ -165,7 +174,15 @@ function Invoke-BoundedProcess {
     }
   }
 
-  $exitCode = $p.ExitCode
+  if (-not [string]::IsNullOrEmpty($disposeError)) {
+    return @{
+      Completed = $true
+      Success   = ($exitCode -eq 0)
+      ExitCode  = $exitCode
+      TimedOut  = $false
+      Error     = "Process exited $exitCode but disposal failed: $disposeError"
+    }
+  }
   return @{
     Completed = $true
     Success   = ($exitCode -eq 0)
@@ -243,7 +260,8 @@ try {
     # populates ExitCode after WaitForExit() (unlike Start-Process -PassThru in PS 5.1).
     $wrapperPsi = New-Object System.Diagnostics.ProcessStartInfo
     $wrapperPsi.FileName = Join-Path $PSHOME 'powershell.exe'
-    $wrapperPsi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $QaRoot + '\evidence\run-prepare.ps1" -RunDir "' + $run + '" -Tag 26.3'
+    $prepareHelper = Join-Path $PSScriptRoot 'run-prepare.ps1'
+    $wrapperPsi.Arguments = '-NoProfile -ExecutionPolicy Bypass -File "' + $prepareHelper + '" -RunDir "' + $run + '" -Tag 26.3 -OutDir "' + $QaRoot + '\evidence" -JavaHome "' + $jdk + '"'
     $wrapperPsi.UseShellExecute = $false
     $wrapperPsi.RedirectStandardOutput = $true
     $wrapperPsi.RedirectStandardError = $true
@@ -274,42 +292,25 @@ try {
       while (-not $wrapper.HasExited -and $sw.Elapsed.TotalSeconds -lt $timeoutSec) { Start-Sleep -Seconds 2 }
 
       if (-not $wrapper.HasExited) {
-        # Timeout: attempt bounded termination, but do not claim full process-tree containment
-        Log "TIMEOUT: termination attempted; process-tree termination not fully verified (pid $($wrapper.Id))"
+        # Timeout: retain firewall rules immediately on entering timeout handling, before any
+        # external or cleanup operation, so network protection stays up while processes may live.
+        $script:firewallRulesRetainedOnTimeout = $true
 
-        # Bounded taskkill (external process, explicit deadline, single argument string)
-        $taskkillPath = Join-Path $env:SystemRoot 'System32\taskkill.exe'
-        $tkArgs = "/PID $($wrapper.Id) /T /F"
-        $tkResult = Invoke-BoundedProcess -FileName $taskkillPath -Arguments $tkArgs -TimeoutSec 10
-        if (-not $tkResult.Success) {
-          Log "TASKKILL UNVERIFIED: terminated=$($tkResult.Completed) exit=$($tkResult.ExitCode) timedOut=$($tkResult.TimedOut) error=$($tkResult.Error)"
-        }
-
-        # Brief settle period (bounded, no external dependency)
-        Start-Sleep -Seconds 2
-
-        # Refresh wrapper state (in-process, no external call)
-        $wrapper.Refresh()
-
+        # Best-effort termination of the wrapper only. Descendant/process-tree termination is not
+        # independently established; containment language stays NOT_ASSESSED.
+        Log "TIMEOUT: preparation exceeded the ${timeoutSec}s bound; termination attempted for wrapper pid $($wrapper.Id); FULL_RUN_CONTAINMENT=$($script:FULL_RUN_CONTAINMENT)"
+        try { $wrapper.Kill() } catch {}
+        try {
+          Start-Sleep -Seconds 2
+          $wrapper.Refresh()
+        } catch {}
         if ($wrapper.HasExited) {
           Log "timeout process final state: powershell wrapper exited with code $($wrapper.ExitCode) after forced termination"
         } else {
           Log "timeout process final state: STILL RUNNING after forced termination (pid $($wrapper.Id)) - MANUAL INTERVENTION REQUIRED"
         }
-        $leftovers = Get-CimInstance Win32_Process -Filter "Name='horizon-launcher.exe' OR Name='horizon-prepare.exe'" | Where-Object { $_.CommandLine -like "*$run*" }
-        if ($leftovers) {
-          foreach ($lp in $leftovers) {
-            Log "leftover process (this run): pid $($lp.ProcessId) $($lp.Name)"
-            & $taskkillPath /PID $lp.ProcessId /T /F 2>&1 | ForEach-Object { Log "taskkill> $_" }
-          }
-        } else {
-          Log "no leftover horizon-launcher/horizon-prepare processes for this run"
-        }
 
-        # Retain firewall rules: do not remove network protection while processes may remain alive
-        $script:firewallRulesRetainedOnTimeout = $true
-
-        StopWith "TIMEOUT FAILURE: preparation exceeded the ${timeoutSec}s bound; process tree terminated; no reliable evidence produced"
+        StopWith "TIMEOUT FAILURE: preparation exceeded the ${timeoutSec}s bound; process-tree termination not verified; no reliable evidence produced"
       } else {
         $wrapper.WaitForExit()
         if ($null -eq $wrapper.ExitCode) {
