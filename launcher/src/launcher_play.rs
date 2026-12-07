@@ -287,11 +287,11 @@ impl Launcher {
         }
         self.prepare_tag = Some(tag.clone());
         horizon_launcher::mojang::CANCEL.store(false, Ordering::Relaxed);
-        let minecraft = self
-            .settings
-            .minecraft_dir
-            .clone()
-            .unwrap_or_else(|| horizon_platform::prepare::artifacts::minecraft_dir(None));
+        // In portable mode, a user-selected minecraft_dir outside the package is ignored:
+        // Mojang downloads stay inside the extracted directory.
+        let minecraft = backend::minecraft_dir(None).unwrap_or_else(|_| {
+            horizon_platform::prepare::artifacts::minecraft_dir(None)
+        });
         self.prepare_log.clear();
         self.prepare_error = None;
         self.prepare_fix = None;

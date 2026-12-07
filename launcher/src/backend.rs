@@ -959,6 +959,15 @@ pub fn portable_root() -> Option<PathBuf> {
     }
 }
 
+/// Whether `path` is inside the portable root. Portable mode never writes outside it.
+pub fn path_inside_portable_root(path: &Path) -> bool {
+    if let Some(root) = portable_root() {
+        path.starts_with(root)
+    } else {
+        false
+    }
+}
+
 /// The launcher's data folder. When the launcher is portable (its exe sits beside
 /// `portable.marker`), the extracted directory itself is the data root and no environment
 /// override can redirect data outside it — a portable package is self-contained by contract.
@@ -2161,8 +2170,12 @@ fn minecraft_folders() -> Vec<PathBuf> {
 }
 
 /// The official launcher's game directory, else the first other launcher's found
-/// (sources.rs); preparing looks in all of them anyway.
+/// (sources.rs); preparing looks in all of them anyway. In portable mode there is no official
+/// launcher directory outside the package: returns `None`.
 pub fn default_minecraft_dir() -> Option<PathBuf> {
+    if is_portable() {
+        return None;
+    }
     let folders = sources::Folders::current()?;
     sources::known_folders(sources::Os::current(), &folders)
         .into_iter()
@@ -3427,9 +3440,19 @@ fn prune_versions(candidates: Vec<String>) -> Vec<String> {
 
 /// The Minecraft folder to prepare from: the one given, the one chosen in the launcher, or the
 /// official launcher's default. It may be absent when imported files can be reused.
+/// In portable mode, a user-selected directory outside the portable root is ignored: Mojang
+/// downloads and server data must stay inside the package.
 pub fn minecraft_dir(requested: Option<PathBuf>) -> Result<PathBuf, String> {
     Ok(requested
-        .or(Settings::load().minecraft_dir)
+        .or_else(|| {
+            if is_portable() {
+                Settings::load().minecraft_dir.and_then(|d| {
+                    path_inside_portable_root(&d).then_some(d)
+                })
+            } else {
+                Settings::load().minecraft_dir
+            }
+        })
         .or_else(|| {
             let p = data_dir().join("minecraft");
             p.is_dir().then_some(p)
@@ -3438,14 +3461,38 @@ pub fn minecraft_dir(requested: Option<PathBuf>) -> Result<PathBuf, String> {
             let p = data_dir();
             p.join("versions").is_dir().then_some(p)
         })
-        .or_else(default_minecraft_dir)
-        .unwrap_or_else(|| prepare::artifacts::minecraft_dir(None)))
+        .or_else(|| {
+            if is_portable() {
+                // In portable mode, never fall through to the system .minecraft folder.
+                // The data root is the portable root itself; create minecraft underneath it.
+                Some(data_dir().join("minecraft"))
+            } else {
+                default_minecraft_dir()
+            }
+        })
+        .unwrap_or_else(|| {
+            if is_portable() {
+                data_dir().join("minecraft")
+            } else {
+                prepare::artifacts::minecraft_dir(None)
+            }
+        }))
 }
 
 /// The server folder: the one given, the one chosen in the launcher, or `server/` in the data folder.
+/// In portable mode, a user-selected directory outside the portable root is ignored: server
+/// output stays inside the package.
 pub fn server_dir(requested: Option<PathBuf>) -> PathBuf {
     requested
-        .or(Settings::load().server_dir)
+        .or_else(|| {
+            if is_portable() {
+                Settings::load().server_dir.and_then(|d| {
+                    path_inside_portable_root(&d).then_some(d)
+                })
+            } else {
+                Settings::load().server_dir
+            }
+        })
         .unwrap_or_else(|| data_dir().join("server"))
 }
 
@@ -8492,6 +8539,115 @@ pub fn {f}("
         let game_home = game_home();
         assert_eq!(game_home, parent.join("horizon"));
         assert!(!game_home.starts_with(parent.join("versions")));
+    }
+
+    /// `path_inside_portable_root` returns true only for paths under the portable root.
+    #[test]
+    fn path_inside_portable_root_works() {
+        const ACTOR: &str = "HORIZON_PORTABLE_PATH_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-path-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::path_inside_portable_root_works",
+                ])
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_LAUNCHER_LOCATION_FILE", tempfile::tempdir().expect("temp dir").path().join("location.json"))
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        assert!(path_inside_portable_root(parent));
+        assert!(path_inside_portable_root(&parent.join("minecraft")));
+        assert!(path_inside_portable_root(&parent.join("settings.json")));
+        assert!(path_inside_portable_root(&parent.join("versions").join("26.3")));
+        assert!(!path_inside_portable_root(tempfile::tempdir().expect("temp dir").path()));
+        assert!(!path_inside_portable_root(Path::new("C:\\Users\\Administrator\\AppData\\Roaming\\horizon")));
+    }
+
+    /// In portable mode, `minecraft_dir()` ignores a user-selected directory outside the
+    /// portable root and falls back to `<root>/minecraft`.
+    #[test]
+    fn portable_minecraft_dir_rejects_external_path() {
+        const ACTOR: &str = "HORIZON_PORTABLE_MC_DIR_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            // Write settings.json with an external minecraft_dir.
+            let settings = serde_json::json!({
+                "minecraft_dir": tempfile::tempdir().expect("temp dir").path().to_string_lossy()
+            });
+            fs::write(home.path().join("settings.json"), serde_json::to_string(&settings).unwrap()).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-mc-dir-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_minecraft_dir_rejects_external_path",
+                ])
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let dir = minecraft_dir(None).unwrap();
+        assert_eq!(dir, parent.join("minecraft"));
+    }
+
+    /// In portable mode, `server_dir()` ignores a user-selected directory outside the
+    /// portable root and falls back to `<root>/server`.
+    #[test]
+    fn portable_server_dir_rejects_external_path() {
+        const ACTOR: &str = "HORIZON_PORTABLE_SERVER_DIR_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let settings = serde_json::json!({
+                "server_dir": tempfile::tempdir().expect("temp dir").path().to_string_lossy()
+            });
+            fs::write(home.path().join("settings.json"), serde_json::to_string(&settings).unwrap()).unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-server-dir-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_server_dir_rejects_external_path",
+                ])
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let dir = server_dir(None);
+        assert_eq!(dir, parent.join("server"));
     }
 }
 
