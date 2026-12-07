@@ -135,7 +135,7 @@ fn runtime(home: PathBuf, source: Source) -> Option<Runtime> {
 
 /// Mojang's runtimes Horizon downloaded.
 pub fn runtimes_dir() -> Result<PathBuf, String> {
-    crate::backend::minecraft_dir(None).map(|d| backend::portable_child_dir(&d, "runtime"))
+    crate::backend::minecraft_dir(None).and_then(|d| backend::portable_child_dir(&d, "runtime"))
 }
 
 /// The runtimes in a Mojang `runtime` folder.

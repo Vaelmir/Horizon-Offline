@@ -369,7 +369,10 @@ impl Toolchain {
         // gcc, as, ld — and `cargo install`'s build — put scratch files in the temp dir,
         // which has to be a path they can open too: the build's own, never the player's
         // (#5189: a Cyrillic user name makes the player's unreadable by MinGW-w64).
-        let tmp = backend::portable_child_dir(&backend::build_dir(), "tmp");
+        let tmp = match backend::portable_child_dir(&backend::build_dir(), "tmp") {
+            Ok(dir) => dir,
+            Err(_) => backend::build_dir().join("tmp"),
+        };
         if fs::create_dir_all(&tmp).is_ok() {
             cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
         }
@@ -555,12 +558,18 @@ pub fn outside_configs() -> Option<PathBuf> {
 /// Where toolchains live: `<build dir>/rust/` ([`backend::build_dir`] — a path the tools can
 /// read, which the data folder's isn't on Windows with a non-ASCII user name, #5189).
 pub fn root() -> PathBuf {
-    backend::portable_child_dir(&backend::build_dir(), "rust")
+    match backend::portable_child_dir(&backend::build_dir(), "rust") {
+        Ok(dir) => dir,
+        Err(_) => backend::build_dir(),
+    }
 }
 
 /// The Cargo home of native builds (downloaded crates, horizon-mixins), never the player's own.
 pub fn cargo_home() -> PathBuf {
-    backend::portable_child_dir(&backend::build_dir(), "cargo")
+    match backend::portable_child_dir(&backend::build_dir(), "cargo") {
+        Ok(dir) => dir,
+        Err(_) => backend::build_dir(),
+    }
 }
 
 fn dir_for(host: &Host) -> PathBuf {
@@ -1079,7 +1088,7 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
 /// Removes every toolchain, the native builds' Cargo home and their scratch folder.
 pub fn remove() -> Result<(), String> {
     let build = backend::build_dir();
-    for dir in [root(), cargo_home(), backend::portable_child_dir(&build, "tmp")] {
+    for dir in [root(), cargo_home(), backend::portable_child_dir(&build, "tmp")?] {
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -1473,7 +1482,10 @@ mod tests {
     /// open a non-ASCII %TEMP%, like the one under a Cyrillic user name.
     #[test]
     fn the_command_uses_the_builds_own_temp_dir() {
-        let tmp = backend::portable_child_dir(&backend::build_dir(), "tmp");
+        let tmp = match backend::portable_child_dir(&backend::build_dir(), "tmp") {
+            Ok(dir) => dir,
+            Err(_) => backend::build_dir().join("tmp"),
+        };
         for host in HOSTS {
             let toolchain = Toolchain {
                 dir: PathBuf::from("/rust/1.99.1-x"),

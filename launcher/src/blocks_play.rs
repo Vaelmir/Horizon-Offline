@@ -292,6 +292,25 @@ impl Launcher {
                     ),
                     &t,
                 ));
+            } else if let Some(offline) = &self.accounts.offline_selected {
+                rows = rows.child(index_row(
+                    5,
+                    tr("Offline account"),
+                    Some(
+                        div()
+                            .child(format!("Playing offline as {offline}."))
+                            .into_any_element(),
+                    ),
+                    Some(
+                        button("accounts", "Accounts…", Kind::Ghost, &t)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.go(Page::Settings);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ),
+                    &t,
+                ));
             } else if self.accounts.selected().is_none() && account::client_id().is_some() {
                 rows = rows.child(index_row(
                     5,

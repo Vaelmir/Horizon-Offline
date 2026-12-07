@@ -5,17 +5,11 @@
 )
 $ErrorActionPreference = 'Stop'
 
-# A compact (online-ready) distribution ships a launcher that signs players in via Microsoft.
-# The fork must use its own Microsoft Entra app: never reuse Horizon's client ID, never invent one.
-# HORIZON_MSA_CLIENT_ID is configuration: the CI workflow reads it from vars.HORIZON_MSA_CLIENT_ID,
-# and a local build must pass it through the environment. Without it, the launcher reports
-# sign-in as not configured and cannot start the game.
-if ($Compact) {
-    if (-not $env:HORIZON_MSA_CLIENT_ID) {
-        throw "Compact build requires HORIZON_MSA_CLIENT_ID: register your fork's own Microsoft Entra app (public client, device-code flow), set HORIZON_MSA_CLIENT_ID in the environment, then rebuild. Do not reuse Horizon's client ID and do not invent one."
-    }
-}
-
+# A compact distribution ships the launcher without the bulk Minecraft asset cache.
+# Microsoft sign-in is optional: without HORIZON_MSA_CLIENT_ID, the launcher works
+# with offline accounts only, and Microsoft login reports it is not configured.
+# The fork must use its own Microsoft Entra app: never reuse Horizon's client ID,
+# never invent one.
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 # The newest offline build is the template: it carries the native mods, assets and

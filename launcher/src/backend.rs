@@ -969,14 +969,18 @@ pub fn portable_subdir(subdir: &str) -> Option<PathBuf> {
 }
 
 /// A child directory of `parent` validated against the portable root. If the resolved path
-/// escapes, returns `parent` instead (always safe inside the package). Used for nested output
+/// escapes, returns an error instead of silently falling back. Used for nested output
 /// directories like `build/native`, `build/rust`, `horizon/logs`, etc.
-pub fn portable_child_dir(parent: &Path, child: &str) -> PathBuf {
+pub fn portable_child_dir(parent: &Path, child: &str) -> Result<PathBuf, String> {
     let dir = parent.join(child);
     if is_portable() && !path_inside_portable_root(&dir) {
-        return parent.to_path_buf();
+        return Err(format!(
+            "Portable launcher refuses to write outside its directory: {} would escape to {}",
+            dir.display(),
+            dir.display()
+        ));
     }
-    dir
+    Ok(dir)
 }
 
 /// Whether `path` is inside the portable root. Resolves symlinks/junctions, handles Windows
@@ -2422,13 +2426,13 @@ pub fn java_game(
     let player = account::java_player()?;
     let minecraft = minecraft_dir(None)?;
     let id = mojang::relative(&game.minecraft)?;
-    let natives = portable_child_dir(&minecraft, "natives");
-    let _natives_id = portable_child_dir(&natives, id.to_string_lossy().as_ref());
+    let natives = portable_child_dir(&minecraft, "natives")?;
+    let _natives_id = portable_child_dir(&natives, id.to_string_lossy().as_ref())?;
     // Each version and loader profile is fetched once; it then starts offline too.
     let downloaded = |id: &str| -> Result<PathBuf, String> {
-        let versions = portable_child_dir(&minecraft, "versions");
-        let tag_dir = portable_child_dir(&versions, mojang::relative(id)?.to_string_lossy().as_ref());
-        Ok(portable_child_dir(&tag_dir, ".downloaded"))
+        let versions = portable_child_dir(&minecraft, "versions")?;
+        let tag_dir = portable_child_dir(&versions, mojang::relative(id)?.to_string_lossy().as_ref())?;
+        Ok(portable_child_dir(&tag_dir, ".downloaded")?)
     };
     let marker = downloaded(&game.minecraft)?;
     if !marker.is_file() {
@@ -2596,7 +2600,8 @@ fn java(
         ));
     }
     let fetch = crate::downloads::install_metadata;
-    let runtime = portable_child_dir(&minecraft_dir(None)?, "runtime");
+    let minecraft = minecraft_dir(None)?;
+    let runtime = portable_child_dir(&minecraft, "runtime")?;
     let home = mojang::java_runtime_http(&component, &runtime, mojang::JOBS, &fetch, &mojang::CANCEL, log)
         .map_err(|e| {
         format!("{missing}\n  • Horizon also tried to download Minecraft's own Java from Mojang, but: {e}")
@@ -3006,12 +3011,18 @@ pub fn set_no_ai(on: bool) -> Result<(), String> {
 
 /// The game's logs (`latest.log` and the day archives), as it writes them in its home.
 pub fn logs_dir() -> PathBuf {
-    portable_child_dir(&game_home(), "logs")
+    match portable_child_dir(&game_home(), "logs") {
+        Ok(dir) => dir,
+        Err(_) => game_home().join("logs"),
+    }
 }
 
 /// Where the game writes `crash-<date>_<time>-client.txt` when it crashes.
 pub fn crash_reports_dir() -> PathBuf {
-    portable_child_dir(&game_home(), "crash-reports")
+    match portable_child_dir(&game_home(), "crash-reports") {
+        Ok(dir) => dir,
+        Err(_) => game_home().join("crash-reports"),
+    }
 }
 
 /// The crash reports in `dir`, oldest first (their names sort by time).

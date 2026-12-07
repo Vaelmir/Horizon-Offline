@@ -1752,7 +1752,7 @@ pub struct Accounts {
     /// The UUID of the account the game starts with; none: the first one.
     pub selected: Option<String>,
     /// Offline names the player added; no Microsoft account, no owner check.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offline: Vec<String>,
     /// The offline name Play uses when set; it wins over a selected Microsoft account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1833,6 +1833,21 @@ impl Accounts {
         self.accounts
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(who) || a.uuid == undashed)
+    }
+
+    /// Find an offline account name by its display name.
+    pub fn find_offline_name(&self, who: &str) -> Option<String> {
+        self.offline.iter().find(|n| n.eq_ignore_ascii_case(who)).cloned()
+    }
+
+    /// Build an Account for an offline name, with the Minecraft-compatible offline UUID.
+    pub fn offline_account(name: &str) -> Account {
+        Account {
+            uuid: Accounts::offline_uuid(name),
+            name: name.to_owned(),
+            skin: None,
+            cape: None,
+        }
     }
     /// Keep a new or renewed account, its secrets in the store, and select it.
     pub fn add(
@@ -2007,6 +2022,7 @@ pub fn take_unsaved() -> Option<String> {
 /// Edition. The accounts are asked again, the selected one first, until one owns it; each keeps
 /// the answer in the keychain. An account that gets no answer (no network) keeps its last one, so
 /// being offline never blocks a player who passed before, while "doesn't own" blocks at once.
+/// Offline accounts (added by the player) play without Microsoft authentication.
 /// The caller saves `accounts` (renewed names and skins).
 pub fn launch(
     ep: &Endpoints,
@@ -2014,6 +2030,25 @@ pub fn launch(
     store: &dyn SecretStore,
     accounts: &mut Accounts,
 ) -> Result<Launch, NoOwner> {
+    // Offline accounts play without Microsoft authentication.
+    let offline_selected = accounts.offline_selected.clone();
+    if let Some(name) = offline_selected {
+        if let Some(_account) = accounts
+            .accounts
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(&name))
+        {
+            return Ok(Launch {
+                offline: Some(format!("Playing offline as {name}.")),
+                ..Launch::default()
+            });
+        }
+        // Offline name no longer in accounts: clear the offline selection.
+        accounts.offline_selected = None;
+        accounts.offline.clear();
+        accounts.save().ok();
+    }
+
     let selected = accounts.selected.clone();
     let mut order = accounts.accounts.clone();
     order.sort_by_key(|a| Some(&a.uuid) != selected.as_ref());
@@ -2103,6 +2138,7 @@ pub fn launch(
 /// The owner gate before the game starts: [`launch`], where the account that plays (the selected
 /// one, else the first) must own the game itself, by the services' answer or, when they can't be
 /// asked, its last one. Never another account's ownership for a name of its own.
+/// Offline accounts play without Microsoft authentication and without an ownership check.
 pub fn launch_for_game(
     ep: &Endpoints,
     client_id: Option<&str>,
@@ -2111,6 +2147,10 @@ pub fn launch_for_game(
 ) -> Result<Launch, NoOwner> {
     if accounts.selected().is_none() {
         accounts.selected = accounts.accounts.first().map(|a| a.uuid.clone());
+    }
+    // Offline accounts play without any ownership check.
+    if accounts.offline_selected.is_some() {
+        return launch(ep, client_id, store, accounts);
     }
     let pass = launch(ep, client_id, store, accounts)?;
     let owns = accounts

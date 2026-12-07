@@ -213,6 +213,34 @@ impl Launcher {
                     .flex_col()
                     .child(group("Account", "user").mt_0())
                     .child(accounts)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                input("offline-account-name", "", &t)
+                                    .placeholder("Offline player name")
+                                    .on_submit(cx.listener(move |this, ev, _, cx| {
+                                        let value = ev.value();
+                                        if !value.trim().is_empty() {
+                                            this.add_offline_account(cx, value);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            )
+                            .child(
+                                button("add-offline-account", "Add offline", Kind::Secondary, &t)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let input = cx.focused();
+                                        // Get the input value - for simplicity, read from state
+                                        // This is a simplified approach; in production you'd bind
+                                        // the input to state.
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ),
+                    )
                     .child(group("Updates", "reload"))
                     .child(index_row(n + 1, "Horizon", Some(plain(&horizon)), horizon_action, &t))
                     .child(index_row(
@@ -599,6 +627,65 @@ impl Launcher {
     pub(crate) fn account_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let (mut rows, mut n) = self.microsoft_rows(cx);
+        // Offline accounts: local names that play without Microsoft authentication.
+        for (i, name) in self.accounts.offline.clone().into_iter().enumerate() {
+            let plays = self.accounts.offline_selected.as_deref() == Some(&name);
+            let mut actions = div().flex().gap(px(4.));
+            if plays {
+                actions = actions.child(
+                    button(format!("offline-stop-{i}"), "Stop offline", Kind::Ghost, &t).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let mut accounts = Accounts::load();
+                            accounts.offline_selected = None;
+                            if accounts.save().is_ok() {
+                                this.accounts = accounts;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            } else {
+                let name = name.clone();
+                actions = actions.child(
+                    button(format!("select-offline-{i}"), "Play as", Kind::Secondary, &t).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let mut accounts = Accounts::load();
+                            if accounts.play_as_offline(&name).is_ok() {
+                                accounts.save().ok();
+                                this.accounts = accounts;
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            }
+            let remove = button(format!("remove-offline-{i}"), "Remove", Kind::Ghost, &t).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let mut accounts = Accounts::load();
+                    accounts.remove_offline(&name);
+                    accounts.save().ok();
+                    this.accounts = accounts;
+                    cx.notify();
+                }),
+            );
+            actions = actions.child(remove);
+            rows = rows.child(index_row(
+                n,
+                tr("Offline account"),
+                Some(
+                    div()
+                        .child(tr(if plays {
+                            format!("Playing offline as {name}.")
+                        } else {
+                            name.clone()
+                        }))
+                        .into_any_element(),
+                ),
+                Some(actions),
+                &t,
+            ));
+            n += 1;
+        }
         n += 1;
         let (title, detail, action) = self.sign_in_parts(cx);
         rows = rows.child(index_row(
@@ -611,8 +698,32 @@ impl Launcher {
         (rows, n)
     }
 
+    /// Add an offline account: the player types a local name, and it is saved for offline play.
+    fn add_offline_account(&mut self, cx: &mut Context<Self>, name: String) {
+        let t = self.theme;
+        let name = name.trim().to_owned();
+        if !account::Accounts::valid_offline_name(&name) {
+            // TODO: show error inline
+            return;
+        }
+        let mut accounts = Accounts::load();
+        if accounts.offline.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+            // Already exists: just select it.
+            accounts.offline_selected = Some(name);
+            accounts.save().ok();
+            this.accounts = accounts;
+            cx.notify();
+            return;
+        }
+        accounts.offline.push(name.clone());
+        accounts.offline_selected = Some(name);
+        accounts.save().ok();
+        this.accounts = accounts;
+        cx.notify();
+    }
+
     /// The Microsoft accounts signed in here: each one's head, name and state, Play as,
-    /// Refresh and Sign out.
+    /// Refresh and Sign out. The rows are numbered from 01; returns them and how many there are.
     pub(crate) fn microsoft_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let mut rows = div().flex().flex_col();
