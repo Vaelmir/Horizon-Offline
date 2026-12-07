@@ -134,8 +134,8 @@ fn runtime(home: PathBuf, source: Source) -> Option<Runtime> {
 }
 
 /// Mojang's runtimes Horizon downloaded.
-pub fn runtimes_dir() -> PathBuf {
-    backend::data_dir().join("minecraft").join("runtime")
+pub fn runtimes_dir() -> Result<PathBuf, String> {
+    crate::backend::minecraft_dir(None).map(|d| d.join("runtime"))
 }
 
 /// The runtimes in a Mojang `runtime` folder.
@@ -266,7 +266,7 @@ pub fn install(need: &Need, log: &dyn Fn(String)) -> Result<Runtime, String> {
     let fetch = crate::downloads::install_metadata;
     let home = mojang::java_runtime_http(
         &need.component,
-        &runtimes_dir(),
+        &runtimes_dir()?,
         mojang::JOBS,
         &fetch,
         &mojang::CANCEL,

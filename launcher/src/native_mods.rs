@@ -339,7 +339,7 @@ pub fn clear_log() -> Result<(), String> {
 /// build or cleanup already holding it keeps its log, result included (#18469). `Ok(false)`
 /// when one does: the attempt waits for it and starts its log once it has the lease.
 pub fn begin_log() -> Result<bool, String> {
-    match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+        match crate::native_cache::Cache::acquire(&backend::build_dir()) {
         Err(crate::native_cache::Error::Busy) => Ok(false),
         // Any other failure is the build's to report; the log is still this attempt's.
         _lease => clear_log().map(|()| true),
@@ -379,7 +379,7 @@ fn logged<T, E: From<String>>(
 fn lease(progress: &dyn Fn(Step)) -> Result<Result<crate::native_cache::Cache, String>, String> {
     let mut waiting = false;
     loop {
-        match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+    match crate::native_cache::Cache::acquire(&backend::build_dir()) {
             // Stop pressed as the holder let go still ends the build here, before anything.
             Ok(cache) => return check_cancelled().map(|()| Ok(cache)),
             Err(crate::native_cache::Error::Busy) => {}
@@ -5277,7 +5277,7 @@ mod tests {
         let (waiting, waits) = std::sync::mpsc::channel::<()>();
         let (held, holding) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-            let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
+        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
             held.send(()).unwrap();
             if waits
                 .recv_timeout(std::time::Duration::from_secs(30))

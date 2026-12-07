@@ -1854,7 +1854,7 @@ mod tests {
         let _ = fs::create_dir_all(&home);
         std::env::set_var("HORIZON_LAUNCHER_HOME", &home);
         let target_dir = std::env::var_os("HORIZON_NATIVE_TARGET_DIR").map_or_else(
-            || backend::build_dir().join("managed-native-target"),
+            || backend::build_dir().expect("Portable build directory is unsafe").join("managed-native-target"),
             PathBuf::from,
         );
 

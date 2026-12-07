@@ -1862,7 +1862,7 @@ fn java(action: JavaCmd, as_json: bool) -> Result<(), String> {
     use horizon_launcher::java;
     match action {
         JavaCmd::List => {
-            let mut all = java::mojang_runtimes(&java::runtimes_dir());
+            let mut all = java::mojang_runtimes(&java::runtimes_dir()?);
             all.extend(java::installed());
             if as_json {
                 json(serde_json::json!(all));

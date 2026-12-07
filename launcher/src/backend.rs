@@ -970,18 +970,24 @@ pub fn portable_subdir(subdir: &str) -> Option<PathBuf> {
 
 /// Whether `path` is inside the portable root. Resolves symlinks/junctions, handles Windows
 /// case-insensitivity, and checks path-component boundaries so that `root2/evil` is not confused
-/// with `root/evil`. Portable mode never writes outside it.
+/// with `root/evil`. Portable mode never writes outside it. Returns `false` if either path
+/// cannot be canonicalized — a failed resolution does not prove safety.
 pub fn path_inside_portable_root(path: &Path) -> bool {
     let Some(root) = portable_root() else {
         return false;
     };
 
     // Canonicalize both sides so they use the same resolved form (handles Windows case,
-    // short names, and symlinks in the root path itself).
-    let resolved_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+    // short names, and symlinks in the root path itself). If canonicalization fails, reject
+    // the path rather than falling back to an unverified lexical path.
+    let Ok(resolved_root) = root.canonicalize() else {
+        return false;
+    };
 
     // Resolve symlinks/junctions by walking up to the deepest existing ancestor and canonicalizing.
-    let resolved = resolve_path_ancestors(path);
+    let Some(resolved) = resolve_path_ancestors(path) else {
+        return false;
+    };
 
     #[cfg(windows)]
     {
@@ -1001,16 +1007,16 @@ pub fn path_inside_portable_root(path: &Path) -> bool {
 /// Walk `path` up to its deepest existing ancestor (or symlink target) and canonicalize it.
 /// Non-existent descendants are resolved through their nearest existing parent so that
 /// `C:\root\minecraft\assets\objects\foo` is checked through `C:\root\minecraft` even when
-/// `foo` doesn't exist yet.
-fn resolve_path_ancestors(path: &Path) -> PathBuf {
+/// `foo` doesn't exist yet. Returns `None` if canonicalization fails at any step.
+fn resolve_path_ancestors(path: &Path) -> Option<PathBuf> {
     let mut current = path.to_path_buf();
     while !current.exists() && !current.is_symlink() {
         match current.parent() {
             Some(parent) => current = parent.to_path_buf(),
-            None => break,
+            None => return None,
         }
     }
-    current.canonicalize().unwrap_or(current)
+    current.canonicalize().ok()
 }
 
 /// Strip the `\\?\` verbatim prefix that `canonicalize` adds on Windows.
@@ -1107,13 +1113,14 @@ fn tool_safe(path: &Path) -> bool {
 /// path every build tool can read: `data_dir()` resolved, so the tools are never handed a
 /// link (horizon-mixins refuses one, and macOS's /tmp is one). On Windows, when the resolved
 /// path isn't [`tool_safe`], [`windows_build_dir`] names the same folder a way MinGW-w64 can open.
-/// In portable mode it is `<portable-root>/build`. No environment override can redirect it
-/// outside the portable root.
+/// In portable mode it is `<portable-root>/build`. If `<root>/build` is an unsafe junction,
+/// falls back to `<root>` itself (always safe) instead of any installed-mode path.
 pub fn build_dir() -> PathBuf {
-    // Portable: keep the build inside the extracted directory, and never write through a
-    // junction that escapes the root.
-    if let Some(dir) = portable_subdir("build") {
-        return dir;
+    // Portable: keep the build inside the extracted directory. An unsafe junction at
+    // <root>/build falls back to <root> itself — never to HORIZON_LAUNCHER_HOME, configured
+    // roots, ProgramData, or any installed-mode fallback.
+    if is_portable() {
+        return portable_subdir("build").unwrap_or_else(|| data_dir());
     }
     // Tests keep it inside their scratch launcher folder (`data_dir`).
     if std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()).is_some() {
@@ -1188,7 +1195,13 @@ fn short_path(path: &Path) -> Option<PathBuf> {
     (got != 0 && got < need).then(|| PathBuf::from(std::ffi::OsString::from_wide(&buf[..got])))
 }
 
-fn versions_dir() -> PathBuf {
+/// The installed-versions folder. In portable mode, `<root>/versions` is validated: an external
+/// junction there falls back to `<root>` itself (always safe) instead of redirecting writes
+/// outside the package.
+pub fn versions_dir() -> PathBuf {
+    if is_portable() {
+        return portable_subdir("versions").unwrap_or_else(|| data_dir());
+    }
     data_dir().join("versions")
 }
 
@@ -2153,7 +2166,10 @@ fn should_refill_own_store(own: &Path, resources: &Path) -> bool {
 /// on Play.
 fn refill_own_store(tag: &str) {
     static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    let own = data_dir().join("minecraft");
+    let Ok(own) = minecraft_dir(None) else {
+        eprintln!("{tag}: cannot determine portable Minecraft directory");
+        return;
+    };
     let resources = resources_at(&versions_dir().join(tag));
     if !should_refill_own_store(&own, &resources)
         || ASKED.swap(true, std::sync::atomic::Ordering::Relaxed)
@@ -2237,13 +2253,17 @@ fn complete_assets_in(
 /// other launchers' files are linked into and Horizon's own download, then every launcher's
 /// default folder.
 fn minecraft_folders() -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = Settings::load().minecraft_dir.into_iter().collect();
+    let mut folders: Vec<PathBuf> = Settings::load().minecraft_dir.into_iter()
+        .filter(|d| !is_portable() || path_inside_portable_root(d))
+        .collect();
     folders.extend([
         prepare::artifacts::minecraft_dir(None),
         data_dir(),                       // portable: the folder beside the exe itself
         data_dir().join(sources::LINKED),
-        data_dir().join("minecraft"),
     ]);
+    if let Ok(mc_dir) = minecraft_dir(None) {
+        folders.push(mc_dir);
+    }
     folders.extend(
         sources::Folders::current()
             .map(|f| sources::known_folders(sources::Os::current(), &f))
@@ -2342,7 +2362,7 @@ pub fn download_version_for_owner(
     manifest_sha1: &str,
     log: &dyn Fn(String),
 ) -> Result<PathBuf, String> {
-    let dir = data_dir().join("minecraft");
+    let dir = minecraft_dir(None)?;
     let fetch = crate::downloads::install_metadata;
     let pins = sources::Pins::for_version(id, manifest_sha1);
     download_for_owner(&pins, &dir, &fetch, log)
@@ -2367,7 +2387,7 @@ pub fn java_game(
         )
     })?;
     let player = account::java_player()?;
-    let minecraft = data_dir().join("minecraft");
+    let minecraft = minecraft_dir(None)?;
     let id = mojang::relative(&game.minecraft)?;
     let natives = minecraft.join("natives").join(&id);
     // Each version and loader profile is fetched once; it then starts offline too.
@@ -2396,7 +2416,7 @@ pub fn java_game(
     let found = crate::java::pick(
         &need,
         game.home.as_deref(),
-        &crate::java::mojang_runtimes(&crate::java::runtimes_dir()),
+        &crate::java::mojang_runtimes(&crate::java::runtimes_dir()?),
         &crate::java::installed(),
     )?;
     let runtime = match found {
@@ -2700,7 +2720,7 @@ pub fn preparer(
         let pins = read_json(&dir.join("research-lock.json"))
             .and_then(|lock| sources::Pins::read(&lock))
             .ok_or("The version's research-lock.json doesn't pin the Minecraft files")?;
-        let own = data_dir().join("minecraft");
+        let own = minecraft_dir(None)?;
         let mut known = vec![("Horizon's own download", own.clone())];
         known.extend(
             sources::Folders::current()
@@ -3561,10 +3581,9 @@ pub fn minecraft_dir(requested: Option<PathBuf>) -> Result<PathBuf, String> {
         });
         saved
             .or_else(|| portable_subdir("minecraft"))
-            .or_else(|| portable_subdir("versions"))
             .ok_or_else(|| {
                 format!(
-                    "Portable launcher has no valid Minecraft directory: default <root>/minecraft or <root>/versions is an unsafe junction or missing"
+                    "Portable launcher has no valid Minecraft directory: default <root>/minecraft is an unsafe junction or missing"
                 )
             })
     } else {
@@ -9202,7 +9221,8 @@ pub fn {f}("
         let _ = std::fs::remove_dir_all(&build_path);
         std::os::windows::fs::symlink_dir(&target, &build_path).expect("create junction");
         let dir = build_dir();
-        // Falls back to portable root itself (always safe), not the junction target.
+        // When <root>/build is an external junction, build_dir() falls back to <root>
+        // itself (always safe), never to the junction target.
         assert!(
             path_inside_portable_root(&dir),
             "build_dir() returned path outside portable root: {:?}",
