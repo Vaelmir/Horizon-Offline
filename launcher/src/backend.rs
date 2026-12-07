@@ -959,6 +959,15 @@ pub fn portable_root() -> Option<PathBuf> {
     }
 }
 
+/// A subdirectory inside the portable root, validated to not be a symlink or junction
+/// pointing outside the extracted directory. Returns None if the path escapes the root,
+/// or if the launcher is not in portable mode.
+pub fn portable_subdir(subdir: &str) -> Option<PathBuf> {
+    let root = portable_root()?;
+    let dir = root.join(subdir);
+    path_inside_portable_root(&dir).then_some(dir)
+}
+
 /// Whether `path` is inside the portable root. Resolves symlinks/junctions, handles Windows
 /// case-insensitivity, and checks path-component boundaries so that `root2/evil` is not confused
 /// with `root/evil`. Portable mode never writes outside it.
@@ -1101,9 +1110,10 @@ fn tool_safe(path: &Path) -> bool {
 /// In portable mode it is `<portable-root>/build`. No environment override can redirect it
 /// outside the portable root.
 pub fn build_dir() -> PathBuf {
-    // Portable: keep the build inside the extracted directory.
-    if let Some(root) = portable_root() {
-        return root.join("build");
+    // Portable: keep the build inside the extracted directory, and never write through a
+    // junction that escapes the root.
+    if let Some(dir) = portable_subdir("build") {
+        return dir;
     }
     // Tests keep it inside their scratch launcher folder (`data_dir`).
     if std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()).is_some() {
@@ -2533,7 +2543,7 @@ fn java(
         ));
     }
     let fetch = crate::downloads::install_metadata;
-    let runtime = data_dir().join("minecraft").join("runtime");
+    let runtime = minecraft_dir(None)?.join("runtime");
     let home = mojang::java_runtime_http(&component, &runtime, mojang::JOBS, &fetch, &mojang::CANCEL, log)
         .map_err(|e| {
         format!("{missing}\n  • Horizon also tried to download Minecraft's own Java from Mojang, but: {e}")
@@ -2759,7 +2769,10 @@ pub fn preparer(
     let major = read_json(&dir.join("research-lock.json"))
         .and_then(|lock| lock["minecraft"]["java_major"].as_i64())
         .unwrap_or(25);
-    let mut games = vec![chosen, minecraft.clone(), data_dir().join("minecraft")];
+    let mut games = vec![chosen, minecraft.clone()];
+    if let Ok(mc_dir) = minecraft_dir(None) {
+        games.push(mc_dir);
+    }
     games.extend(
         sources::Folders::current()
             .map(|f| sources::known_folders(sources::Os::current(), &f))
@@ -2778,8 +2791,7 @@ pub fn preparer(
         &manifest,
         log,
     )?;
-    let jar = data_dir()
-        .join("server-jars")
+    let jar = server_jars_dir()?
         .join(format!("{version}.jar"));
     if !reused {
         let json = crate::java_launch::read(&manifest)?;
@@ -2899,11 +2911,16 @@ pub fn prepare_in_process(options: &prepare::Options, log: &dyn Fn(String)) -> R
 /// Where the game keeps saves and options.txt: `HORIZON_HOME`, else `horizon` in the platform's
 /// data folder (~/.local/share/horizon on Linux, as the release folders' horizon.sh uses). It is
 /// never inside a version folder, so installing, updating or removing a version keeps the saves.
-/// In portable mode it is `<portable-root>/horizon`.
+/// In portable mode it is `<portable-root>/horizon`. A junction there is rejected.
 pub fn game_home() -> PathBuf {
     // Portable: keep the game's home inside the extracted directory, next to the launcher.
-    if let Some(root) = portable_root() {
-        return root.join("horizon");
+    if let Some(dir) = portable_subdir("horizon") {
+        return dir;
+    }
+    // In portable mode with an unsafe junction at <root>/horizon, fall back to the root itself
+    // (always safe since the launcher runs from it) instead of leaking outside the package.
+    if portable_root().is_some() {
+        return data_dir();
     }
     if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home);
@@ -3542,16 +3559,14 @@ pub fn minecraft_dir(requested: Option<PathBuf>) -> Result<PathBuf, String> {
         let saved = Settings::load().minecraft_dir.and_then(|d| {
             path_inside_portable_root(&d).then_some(d)
         });
-        Ok(saved
-            .or_else(|| {
-                let p = data_dir().join("minecraft");
-                p.is_dir().then_some(p)
+        saved
+            .or_else(|| portable_subdir("minecraft"))
+            .or_else(|| portable_subdir("versions"))
+            .ok_or_else(|| {
+                format!(
+                    "Portable launcher has no valid Minecraft directory: default <root>/minecraft or <root>/versions is an unsafe junction or missing"
+                )
             })
-            .or_else(|| {
-                let p = data_dir();
-                p.join("versions").is_dir().then_some(p)
-            })
-            .unwrap_or_else(|| data_dir().join("minecraft")))
     } else {
         Ok(requested
             .or(Settings::load().minecraft_dir)
@@ -3583,11 +3598,23 @@ pub fn server_dir(requested: Option<PathBuf>) -> PathBuf {
         Settings::load()
             .server_dir
             .and_then(|d| path_inside_portable_root(&d).then_some(d))
-            .unwrap_or_else(|| data_dir().join("server"))
+            .or_else(|| portable_subdir("server"))
+            .unwrap_or_else(|| data_dir())
     } else {
         requested
             .or(Settings::load().server_dir)
             .unwrap_or_else(|| data_dir().join("server"))
+    }
+}
+
+/// The directory for server JAR downloads, validated to stay inside the portable root.
+/// In portable mode, `<root>/server-jars` is rejected if it is a junction pointing outside.
+pub fn server_jars_dir() -> Result<PathBuf, String> {
+    if is_portable() {
+        portable_subdir("server-jars")
+            .ok_or_else(|| "Portable launcher has no valid server-jars directory".to_string())
+    } else {
+        Ok(data_dir().join("server-jars"))
     }
 }
 
@@ -8964,6 +8991,224 @@ pub fn {f}("
             "nested path under external junction must be rejected"
         );
         let _ = std::fs::remove_dir_all(&junction);
+    }
+
+    /// In portable mode, `minecraft_dir(None)` rejects when `<root>/minecraft` is a junction
+    /// pointing outside, returning an error instead of an unsafe path.
+    #[cfg(windows)]
+    #[test]
+    fn portable_minecraft_dir_rejects_external_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_MC_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-mc-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_minecraft_dir_rejects_external_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let mc_dir = parent.join("minecraft");
+        let _ = std::fs::remove_dir_all(&mc_dir);
+        std::os::windows::fs::symlink_dir(&target, &mc_dir).expect("create junction");
+        let result = minecraft_dir(None);
+        // Either an error (no safe directory available) or a safe path inside the portable root.
+        match result {
+            Ok(dir) => assert!(
+                path_inside_portable_root(&dir),
+                "minecraft_dir(None) returned path outside portable root: {:?}",
+                dir
+            ),
+            Err(_) => {} // Expected: no safe Minecraft directory available
+        }
+        let _ = std::fs::remove_dir_all(&mc_dir);
+    }
+
+    /// In portable mode, `server_dir(None)` falls back to `<root>` when `<root>/server`
+    /// is a junction pointing outside, never returning the unsafe path.
+    #[cfg(windows)]
+    #[test]
+    fn portable_server_dir_rejects_external_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_SERVER_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-server-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_server_dir_rejects_external_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let server_path = parent.join("server");
+        let _ = std::fs::remove_dir_all(&server_path);
+        std::os::windows::fs::symlink_dir(&target, &server_path).expect("create junction");
+        let dir = server_dir(None);
+        // Falls back to portable root itself (always safe), not the junction target.
+        assert_eq!(dir, parent);
+        let _ = std::fs::remove_dir_all(&server_path);
+    }
+
+    /// In portable mode, `server_jars_dir()` rejects when `<root>/server-jars`
+    /// is a junction pointing outside.
+    #[cfg(windows)]
+    #[test]
+    fn portable_server_jars_dir_rejects_external_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_SERVER_JARS_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-server-jars-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_server_jars_dir_rejects_external_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let sj_dir = parent.join("server-jars");
+        let _ = std::fs::remove_dir_all(&sj_dir);
+        std::os::windows::fs::symlink_dir(&target, &sj_dir).expect("create junction");
+        let result = server_jars_dir();
+        assert!(
+            result.is_err(),
+            "server_jars_dir() must reject junction pointing outside"
+        );
+        let _ = std::fs::remove_dir_all(&sj_dir);
+    }
+
+    /// In portable mode, `game_home()` falls back to `<root>` when `<root>/horizon`
+    /// is a junction pointing outside.
+    #[cfg(windows)]
+    #[test]
+    fn portable_game_home_rejects_external_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_GAME_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-game-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_game_home_rejects_external_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let gh_dir = parent.join("horizon");
+        let _ = std::fs::remove_dir_all(&gh_dir);
+        std::os::windows::fs::symlink_dir(&target, &gh_dir).expect("create junction");
+        let dir = game_home();
+        // Falls back to portable root itself, not the junction target.
+        assert_eq!(dir, parent);
+        let _ = std::fs::remove_dir_all(&gh_dir);
+    }
+
+    /// In portable mode, `build_dir()` falls back to `<root>` when `<root>/build`
+    /// is a junction pointing outside.
+    #[cfg(windows)]
+    #[test]
+    fn portable_build_dir_rejects_external_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_BUILD_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-build-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_build_dir_rejects_external_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let build_path = parent.join("build");
+        let _ = std::fs::remove_dir_all(&build_path);
+        std::os::windows::fs::symlink_dir(&target, &build_path).expect("create junction");
+        let dir = build_dir();
+        // Falls back to portable root itself (always safe), not the junction target.
+        assert!(
+            path_inside_portable_root(&dir),
+            "build_dir() returned path outside portable root: {:?}",
+            dir
+        );
+        let _ = std::fs::remove_dir_all(&build_path);
     }
 }
 
