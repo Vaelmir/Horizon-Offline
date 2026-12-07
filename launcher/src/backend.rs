@@ -959,13 +959,94 @@ pub fn portable_root() -> Option<PathBuf> {
     }
 }
 
-/// Whether `path` is inside the portable root. Portable mode never writes outside it.
+/// Whether `path` is inside the portable root. Resolves symlinks/junctions, handles Windows
+/// case-insensitivity, and checks path-component boundaries so that `root2/evil` is not confused
+/// with `root/evil`. Portable mode never writes outside it.
 pub fn path_inside_portable_root(path: &Path) -> bool {
-    if let Some(root) = portable_root() {
-        path.starts_with(root)
-    } else {
-        false
+    let Some(root) = portable_root() else {
+        return false;
+    };
+
+    // Canonicalize both sides so they use the same resolved form (handles Windows case,
+    // short names, and symlinks in the root path itself).
+    let resolved_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+
+    // Resolve symlinks/junctions by walking up to the deepest existing ancestor and canonicalizing.
+    let resolved = resolve_path_ancestors(path);
+
+    #[cfg(windows)]
+    {
+        // Strip the `\\?\` verbatim prefix that `canonicalize` adds on Windows, then compare
+        // component-by-component with ASCII case-insensitivity.
+        let resolved = strip_verbatim_prefix(&resolved);
+        let resolved_root = strip_verbatim_prefix(&resolved_root);
+        components_start_with_case_insensitive(&resolved, &resolved_root)
     }
+
+    #[cfg(not(windows))]
+    {
+        resolved.starts_with(&resolved_root)
+    }
+}
+
+/// Walk `path` up to its deepest existing ancestor (or symlink target) and canonicalize it.
+/// Non-existent descendants are resolved through their nearest existing parent so that
+/// `C:\root\minecraft\assets\objects\foo` is checked through `C:\root\minecraft` even when
+/// `foo` doesn't exist yet.
+fn resolve_path_ancestors(path: &Path) -> PathBuf {
+    let mut current = path.to_path_buf();
+    while !current.exists() && !current.is_symlink() {
+        match current.parent() {
+            Some(parent) => current = parent.to_path_buf(),
+            None => break,
+        }
+    }
+    current.canonicalize().unwrap_or(current)
+}
+
+/// Strip the `\\?\` verbatim prefix that `canonicalize` adds on Windows.
+#[cfg(windows)]
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path.to_path_buf()
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_verbatim_prefix(path: &Path) -> PathBuf {
+    path.to_path_buf()
+}
+
+/// Compare path components one at a time, with ASCII case-insensitivity on Windows.
+/// Returns true when `path` is equal to or below `root` (component boundaries respected).
+#[cfg(windows)]
+fn components_start_with_case_insensitive(path: &Path, root: &Path) -> bool {
+    let mut pc = path.components();
+    let mut rc = root.components();
+
+    loop {
+        match (pc.next(), rc.next()) {
+            (Some(pc), Some(rc)) => {
+                if pc.as_os_str().to_string_lossy().to_ascii_lowercase()
+                    != rc.as_os_str().to_string_lossy().to_ascii_lowercase()
+                {
+                    return false;
+                }
+            }
+            // root consumed all its components: path is equal to or below root
+            (_, None) => return true,
+            // path consumed all its components but root still has more: path is a parent of root
+            (None, Some(_)) => return false,
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn components_start_with_case_insensitive(path: &Path, root: &Path) -> bool {
+    path.starts_with(root)
 }
 
 /// The launcher's data folder. When the launcher is portable (its exe sits beside
@@ -3440,60 +3521,74 @@ fn prune_versions(candidates: Vec<String>) -> Vec<String> {
 
 /// The Minecraft folder to prepare from: the one given, the one chosen in the launcher, or the
 /// official launcher's default. It may be absent when imported files can be reused.
-/// In portable mode, a user-selected directory outside the portable root is ignored: Mojang
-/// downloads and server data must stay inside the package.
+/// In portable mode, an explicit path outside the portable root is rejected: Mojang downloads
+/// and preparation output must stay inside the package. External Minecraft installations remain
+/// usable only as read-only import sources; they never become the writable Minecraft directory.
 pub fn minecraft_dir(requested: Option<PathBuf>) -> Result<PathBuf, String> {
-    Ok(requested
-        .or_else(|| {
-            if is_portable() {
-                Settings::load().minecraft_dir.and_then(|d| {
-                    path_inside_portable_root(&d).then_some(d)
-                })
+    if is_portable() {
+        // Portable mode: the explicit path must resolve inside the portable root. A caller who
+        // supplies an external path gets an error instead of a fallback that could escape.
+        if let Some(ref dir) = requested {
+            if path_inside_portable_root(dir) {
+                return Ok(dir.clone());
             } else {
-                Settings::load().minecraft_dir
+                return Err(format!(
+                    "Portable launcher refuses external Minecraft directory: {}",
+                    dir.display()
+                ));
             }
-        })
-        .or_else(|| {
-            let p = data_dir().join("minecraft");
-            p.is_dir().then_some(p)
-        })
-        .or_else(|| {
-            let p = data_dir();
-            p.join("versions").is_dir().then_some(p)
-        })
-        .or_else(|| {
-            if is_portable() {
-                // In portable mode, never fall through to the system .minecraft folder.
-                // The data root is the portable root itself; create minecraft underneath it.
-                Some(data_dir().join("minecraft"))
-            } else {
-                default_minecraft_dir()
-            }
-        })
-        .unwrap_or_else(|| {
-            if is_portable() {
-                data_dir().join("minecraft")
-            } else {
-                prepare::artifacts::minecraft_dir(None)
-            }
-        }))
+        }
+        // No explicit path: use the saved setting only if it is inside the portable root.
+        let saved = Settings::load().minecraft_dir.and_then(|d| {
+            path_inside_portable_root(&d).then_some(d)
+        });
+        Ok(saved
+            .or_else(|| {
+                let p = data_dir().join("minecraft");
+                p.is_dir().then_some(p)
+            })
+            .or_else(|| {
+                let p = data_dir();
+                p.join("versions").is_dir().then_some(p)
+            })
+            .unwrap_or_else(|| data_dir().join("minecraft")))
+    } else {
+        Ok(requested
+            .or(Settings::load().minecraft_dir)
+            .or_else(|| {
+                let p = data_dir().join("minecraft");
+                p.is_dir().then_some(p)
+            })
+            .or_else(|| {
+                let p = data_dir();
+                p.join("versions").is_dir().then_some(p)
+            })
+            .or_else(default_minecraft_dir)
+            .unwrap_or_else(|| prepare::artifacts::minecraft_dir(None)))
+    }
 }
 
 /// The server folder: the one given, the one chosen in the launcher, or `server/` in the data folder.
-/// In portable mode, a user-selected directory outside the portable root is ignored: server
-/// output stays inside the package.
+/// In portable mode, an explicit path outside the portable root is rejected: server output stays
+/// inside the package.
 pub fn server_dir(requested: Option<PathBuf>) -> PathBuf {
-    requested
-        .or_else(|| {
-            if is_portable() {
-                Settings::load().server_dir.and_then(|d| {
-                    path_inside_portable_root(&d).then_some(d)
-                })
-            } else {
-                Settings::load().server_dir
+    if is_portable() {
+        // Portable mode: the explicit path must resolve inside the portable root. An external
+        // path is ignored entirely; server output never escapes the package.
+        if let Some(ref dir) = requested {
+            if path_inside_portable_root(dir) {
+                return dir.clone();
             }
-        })
-        .unwrap_or_else(|| data_dir().join("server"))
+        }
+        Settings::load()
+            .server_dir
+            .and_then(|d| path_inside_portable_root(&d).then_some(d))
+            .unwrap_or_else(|| data_dir().join("server"))
+    } else {
+        requested
+            .or(Settings::load().server_dir)
+            .unwrap_or_else(|| data_dir().join("server"))
+    }
 }
 
 /// Why `tag` can't run or be built on yet ([`ready`]).
@@ -8648,6 +8743,227 @@ pub fn {f}("
         let parent = exe.parent().unwrap();
         let dir = server_dir(None);
         assert_eq!(dir, parent.join("server"));
+    }
+
+    /// In portable mode, `minecraft_dir(Some(external_path))` returns an error instead of
+    /// accepting an external directory as the writable Minecraft directory.
+    #[test]
+    fn portable_minecraft_dir_rejects_external_explicit_path() {
+        const ACTOR: &str = "HORIZON_PORTABLE_MC_EXPLICIT_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-mc-explicit-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_minecraft_dir_rejects_external_explicit_path",
+                ])
+                .env("HORIZON_PORTABLE_EXTERNAL_PATH", &external)
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let external = std::env::var_os("HORIZON_PORTABLE_EXTERNAL_PATH")
+            .map(PathBuf::from)
+            .expect("external path env var");
+        assert!(external.starts_with(parent) == false, "external path must be outside root");
+        let result = minecraft_dir(Some(external));
+        assert!(result.is_err(), "external explicit path must be rejected");
+        assert!(
+            result.unwrap_err().contains("Portable launcher refuses external Minecraft directory")
+        );
+    }
+
+    /// In portable mode, `server_dir(Some(external_path))` ignores an external path and falls
+    /// back to `<root>/server`.
+    #[test]
+    fn portable_server_dir_rejects_external_explicit_path() {
+        const ACTOR: &str = "HORIZON_PORTABLE_SERVER_EXPLICIT_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-server-explicit-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_server_dir_rejects_external_explicit_path",
+                ])
+                .env("HORIZON_PORTABLE_EXTERNAL_PATH", &external)
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let external = std::env::var_os("HORIZON_PORTABLE_EXTERNAL_PATH")
+            .map(PathBuf::from)
+            .expect("external path env var");
+        let dir = server_dir(Some(external));
+        assert_eq!(dir, parent.join("server"));
+    }
+
+    /// In portable mode, an explicit path inside the portable root is accepted.
+    #[test]
+    fn portable_minecraft_dir_accepts_in_root_path() {
+        const ACTOR: &str = "HORIZON_PORTABLE_MC_INROOT_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-mc-inroot-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_minecraft_dir_accepts_in_root_path",
+                ])
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let in_root = parent.join("minecraft");
+        let result = minecraft_dir(Some(in_root.clone()));
+        assert!(result.is_ok());
+        assert_eq!(result.unwrap(), in_root);
+    }
+
+    /// `path_inside_portable_root` rejects a sibling-prefix path (`root2/evil` is not `root/evil`).
+    #[test]
+    fn path_inside_portable_root_rejects_sibling_prefix() {
+        const ACTOR: &str = "HORIZON_PORTABLE_SIBLING_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-sibling-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::path_inside_portable_root_rejects_sibling_prefix",
+                ])
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        // `parent` itself is `.../portable-sibling-test.exe`'s parent. A sibling directory
+        // named like `root` + `2` would not match. Construct a path that shares a prefix
+        // with root but is a different component: take root's file name and append "2".
+        let root_name = parent.file_name().unwrap().to_string_lossy();
+        let sibling = parent.with_file_name(format!("{root_name}2"));
+        assert!(!path_inside_portable_root(&sibling));
+        assert!(!path_inside_portable_root(&sibling.join("evil")));
+    }
+
+    /// `path_inside_portable_root` handles Windows case variation: `ROOT/Minecraft` matches
+    /// `root/minecraft` on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn path_inside_portable_root_case_insensitive_on_windows() {
+        const ACTOR: &str = "HORIZON_PORTABLE_CASE_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-case-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::path_inside_portable_root_case_insensitive_on_windows",
+                ])
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let upper = PathBuf::from(parent.to_string_lossy().to_uppercase());
+        assert!(path_inside_portable_root(&upper));
+        assert!(path_inside_portable_root(&upper.join("MINECRAFT")));
+    }
+
+    /// `path_inside_portable_root` rejects a symlink/junction pointing outside the root.
+    #[cfg(windows)]
+    #[test]
+    fn path_inside_portable_root_rejects_external_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::path_inside_portable_root_rejects_external_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        // Create a junction inside the portable root pointing outside.
+        let junction = parent.join("outside-junction");
+        let _ = std::fs::remove_dir_all(&junction);
+        std::os::windows::fs::symlink_dir(&target, &junction).expect("create junction");
+        assert!(
+            !path_inside_portable_root(&junction),
+            "junction to external dir must be rejected"
+        );
+        assert!(
+            !path_inside_portable_root(&junction.join("deep").join("nested")),
+            "nested path under external junction must be rejected"
+        );
+        let _ = std::fs::remove_dir_all(&junction);
     }
 }
 

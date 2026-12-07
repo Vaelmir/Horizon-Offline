@@ -287,11 +287,16 @@ impl Launcher {
         }
         self.prepare_tag = Some(tag.clone());
         horizon_launcher::mojang::CANCEL.store(false, Ordering::Relaxed);
-        // In portable mode, a user-selected minecraft_dir outside the package is ignored:
-        // Mojang downloads stay inside the extracted directory.
-        let minecraft = backend::minecraft_dir(None).unwrap_or_else(|_| {
-            horizon_platform::prepare::artifacts::minecraft_dir(None)
-        });
+        // In portable mode, backend::minecraft_dir never falls back to the system .minecraft
+        // directory: an error means the portable root itself is unusable, and the player must
+        // fix it rather than silently writing outside the package.
+        let minecraft = match backend::minecraft_dir(None) {
+            Ok(dir) => dir,
+            Err(e) => {
+                self.prepare_error = Some(format!("Minecraft directory error: {e}"));
+                return;
+            }
+        };
         self.prepare_log.clear();
         self.prepare_error = None;
         self.prepare_fix = None;
