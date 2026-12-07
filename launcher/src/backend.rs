@@ -937,22 +937,40 @@ pub fn links() -> Links {
         .map_or_else(Links::default, |text| Links::parse(&text))
 }
 
+/// The portable marker file beside the launcher exe. When present, the extracted package is
+/// portable: all launcher-managed persistent data stays inside the extracted directory instead
+/// of the user profile. The marker is deliberate — a folder merely containing `settings.json`
+/// or `versions/` is not treated as portable, so an ordinary install never becomes portable by
+/// accident.
+pub const PORTABLE_MARKER: &str = "portable.marker";
+
+/// Whether the running launcher is a portable build: its exe sits beside `portable.marker`.
+pub fn is_portable() -> bool {
+    exe_path().parent().map(|p| p.join(PORTABLE_MARKER).is_file()).unwrap_or(false)
+}
+
+/// The portable root: the exe's parent directory when `portable.marker` is present beside it.
+/// When absent, callers fall back to their normal (configureed-roots or AppData) roots.
+pub fn portable_root() -> Option<PathBuf> {
+    if is_portable() {
+        exe_path().parent().map(PathBuf::from)
+    } else {
+        None
+    }
+}
+
 /// The launcher's data folder; `HORIZON_LAUNCHER_HOME` overrides it (for tests and scripts).
 pub fn data_dir() -> PathBuf {
     if let Some(home) = std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home);
     }
+    // Portable: the exe sits beside portable.marker, so the extracted directory itself is the
+    // data root. All launcher-managed persistent files stay inside it.
+    if let Some(root) = portable_root() {
+        return root;
+    }
     if cfg!(test) {
         return crate::data_location::test_home().join("launcher");
-    }
-    // Portable: if the exe sits beside a Horizon data folder (settings.json or versions/),
-    // use that folder so the build stays self-contained and distributable.
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            if dir.join("settings.json").is_file() || dir.join("versions").is_dir() {
-                return dir.to_path_buf();
-            }
-        }
     }
     if let Ok(Some(roots)) = crate::data_location::configured_roots() {
         return roots.launcher;
@@ -989,9 +1007,17 @@ fn tool_safe(path: &Path) -> bool {
 /// path every build tool can read: `data_dir()` resolved, so the tools are never handed a
 /// link (horizon-mixins refuses one, and macOS's /tmp is one). On Windows, when the resolved
 /// path isn't [`tool_safe`], [`windows_build_dir`] names the same folder a way MinGW-w64 can open.
+/// In portable mode it is `<portable-root>/build`.
 pub fn build_dir() -> PathBuf {
     // Tests keep it inside their scratch launcher folder (`data_dir`).
-    if !cfg!(test) && std::env::var_os("HORIZON_LAUNCHER_HOME").is_none_or(|p| p.is_empty()) {
+    if std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()).is_some() {
+        return PathBuf::from(std::env::var_os("HORIZON_LAUNCHER_HOME").unwrap());
+    }
+    // Portable: keep the build inside the extracted directory.
+    if let Some(root) = portable_root() {
+        return root.join("build");
+    }
+    if !cfg!(test) {
         // A location that does not open stands in as the default folders, as
         // `data_location::startup` makes it for the window: never a panic here.
         if let Ok(Some(roots)) = crate::data_location::configured_roots() {
@@ -2777,9 +2803,14 @@ pub fn prepare_in_process(options: &prepare::Options, log: &dyn Fn(String)) -> R
 /// Where the game keeps saves and options.txt: `HORIZON_HOME`, else `horizon` in the platform's
 /// data folder (~/.local/share/horizon on Linux, as the release folders' horizon.sh uses). It is
 /// never inside a version folder, so installing, updating or removing a version keeps the saves.
+/// In portable mode it is `<portable-root>/horizon`.
 pub fn game_home() -> PathBuf {
     if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home);
+    }
+    // Portable: keep the game's home inside the extracted directory, next to the launcher.
+    if let Some(root) = portable_root() {
+        return root.join("horizon");
     }
     if cfg!(test) {
         return crate::data_location::test_home().join("game");
@@ -8380,6 +8411,78 @@ pub fn {f}("
             "{error}"
         );
         assert!(error.ends_with(download), "{error}");
+    }
+
+    /// Without a portable marker beside the exe, the launcher is not portable and reports no root.
+    #[test]
+    fn portable_absent_when_no_marker() {
+        assert!(!is_portable());
+        assert_eq!(portable_root(), None);
+    }
+
+    /// With portable.marker beside the exe, the portable root resolves to the exe's directory,
+    /// and data_dir / game_home / build_dir all resolve inside it instead of AppData.
+    #[test]
+    fn portable_root_resolves_inside_extracted_directory() {
+        const ACTOR: &str = "HORIZON_PORTABLE_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            // Copy this test binary beside the marker so the child sees portable.marker next to its exe.
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_root_resolves_inside_extracted_directory",
+                ])
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        assert!(is_portable());
+        assert_eq!(portable_root().as_deref(), Some(parent));
+        assert_eq!(data_dir(), parent);
+        assert_eq!(game_home(), parent.join("horizon"));
+        assert_eq!(build_dir(), parent.join("build"));
+    }
+
+    /// game_home is never inside a version folder when portable: it is `<root>/horizon`, not
+    /// `<root>/versions/26.3`, so versions can be installed and removed independently of saves.
+    #[test]
+    fn portable_game_home_is_not_inside_versions() {
+        const ACTOR: &str = "HORIZON_PORTABLE_GAME_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-game-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_game_home_is_not_inside_versions",
+                ])
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let game_home = game_home();
+        assert_eq!(game_home, parent.join("horizon"));
+        assert!(!game_home.starts_with(parent.join("versions")));
     }
 }
 

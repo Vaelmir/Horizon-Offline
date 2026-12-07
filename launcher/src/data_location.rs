@@ -38,6 +38,10 @@ pub fn bootstrap_path() -> Result<PathBuf> {
     if cfg!(test) {
         return Ok(test_home().join("location.json"));
     }
+    // Portable: keep the location pointer inside the extracted directory.
+    if let Some(root) = crate::backend::portable_root() {
+        return Ok(root.join("location.json"));
+    }
     dirs::config_dir()
         .map(|p| p.join("horizon-launcher-location").join("location.json"))
         .ok_or_else(|| "Cannot locate the platform configuration folder for location.json".into())
@@ -91,6 +95,11 @@ fn remember_startup_error(error: Option<String>) {
 /// applied per root by the caller; fully isolated callers need not read the real bootstrap.
 pub fn configured_roots() -> Result<Option<Roots>> {
     if FORCE_DEFAULT.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    // Portable: the extracted directory itself is the data root, no location pointer needed.
+    // `data_dir`, `game_home` and `build_dir` resolve the portable root directly.
+    if crate::backend::is_portable() {
         return Ok(None);
     }
     // A unit test never reaches the player's real folders: unless it points at a location file
