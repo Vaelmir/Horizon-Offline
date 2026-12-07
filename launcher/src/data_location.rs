@@ -30,6 +30,11 @@ struct Location {
 }
 
 pub fn bootstrap_path() -> Result<PathBuf> {
+    // Portable: keep the location pointer inside the extracted directory. No environment
+    // override can redirect it outside the portable root.
+    if let Some(root) = crate::backend::portable_root() {
+        return Ok(root.join("location.json"));
+    }
     // Portable installs and tests can keep their location pointer separate from the user profile.
     if let Some(path) = std::env::var_os("HORIZON_LAUNCHER_LOCATION_FILE").filter(|p| !p.is_empty())
     {
@@ -37,10 +42,6 @@ pub fn bootstrap_path() -> Result<PathBuf> {
     }
     if cfg!(test) {
         return Ok(test_home().join("location.json"));
-    }
-    // Portable: keep the location pointer inside the extracted directory.
-    if let Some(root) = crate::backend::portable_root() {
-        return Ok(root.join("location.json"));
     }
     dirs::config_dir()
         .map(|p| p.join("horizon-launcher-location").join("location.json"))

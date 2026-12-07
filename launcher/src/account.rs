@@ -1693,11 +1693,18 @@ fn keychain_or_why() -> Result<Box<dyn SecretStore>, String> {
 /// Microsoft sign-ins. Linux and FreeBSD: the Secret Service with the secrets file beside it
 /// ([`Layered`], #5095). macOS and Windows: the keychain if it answers. Memory with
 /// `HORIZON_NO_KEYCHAIN` (the launcher's own tests) or no keychain on macOS and Windows (said in the
-/// UI with [`no_keychain`]).
+/// UI with [`no_keychain`]). Portable builds (`portable.marker` beside the exe) always use memory:
+/// credentials last for this session only and are never written to the OS keychain or Credential
+/// Manager, keeping the package self-contained.
 pub fn store() -> &'static dyn SecretStore {
     static STORE: OnceLock<Box<dyn SecretStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            // Portable: never touch the OS keychain or Credential Manager. Credentials are
+            // session-only; the player signs in again after closing the launcher.
+            if crate::backend::is_portable() {
+                return Box::<MemoryStore>::default();
+            }
             #[cfg(all(not(test), any(target_os = "linux", target_os = "freebsd")))]
             if std::env::var_os("HORIZON_NO_KEYCHAIN").is_none() {
                 return Box::new(Layered::new(

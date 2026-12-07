@@ -959,15 +959,16 @@ pub fn portable_root() -> Option<PathBuf> {
     }
 }
 
-/// The launcher's data folder; `HORIZON_LAUNCHER_HOME` overrides it (for tests and scripts).
+/// The launcher's data folder. When the launcher is portable (its exe sits beside
+/// `portable.marker`), the extracted directory itself is the data root and no environment
+/// override can redirect data outside it — a portable package is self-contained by contract.
 pub fn data_dir() -> PathBuf {
-    if let Some(home) = std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()) {
-        return PathBuf::from(home);
-    }
-    // Portable: the exe sits beside portable.marker, so the extracted directory itself is the
-    // data root. All launcher-managed persistent files stay inside it.
+    // Portable: all launcher-managed persistent files stay inside the extracted directory.
     if let Some(root) = portable_root() {
         return root;
+    }
+    if let Some(home) = std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(home);
     }
     if cfg!(test) {
         return crate::data_location::test_home().join("launcher");
@@ -1007,15 +1008,16 @@ fn tool_safe(path: &Path) -> bool {
 /// path every build tool can read: `data_dir()` resolved, so the tools are never handed a
 /// link (horizon-mixins refuses one, and macOS's /tmp is one). On Windows, when the resolved
 /// path isn't [`tool_safe`], [`windows_build_dir`] names the same folder a way MinGW-w64 can open.
-/// In portable mode it is `<portable-root>/build`.
+/// In portable mode it is `<portable-root>/build`. No environment override can redirect it
+/// outside the portable root.
 pub fn build_dir() -> PathBuf {
-    // Tests keep it inside their scratch launcher folder (`data_dir`).
-    if std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()).is_some() {
-        return PathBuf::from(std::env::var_os("HORIZON_LAUNCHER_HOME").unwrap());
-    }
     // Portable: keep the build inside the extracted directory.
     if let Some(root) = portable_root() {
         return root.join("build");
+    }
+    // Tests keep it inside their scratch launcher folder (`data_dir`).
+    if std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()).is_some() {
+        return PathBuf::from(std::env::var_os("HORIZON_LAUNCHER_HOME").unwrap());
     }
     if !cfg!(test) {
         // A location that does not open stands in as the default folders, as
@@ -2805,12 +2807,12 @@ pub fn prepare_in_process(options: &prepare::Options, log: &dyn Fn(String)) -> R
 /// never inside a version folder, so installing, updating or removing a version keeps the saves.
 /// In portable mode it is `<portable-root>/horizon`.
 pub fn game_home() -> PathBuf {
-    if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
-        return PathBuf::from(home);
-    }
     // Portable: keep the game's home inside the extracted directory, next to the launcher.
     if let Some(root) = portable_root() {
         return root.join("horizon");
+    }
+    if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
+        return PathBuf::from(home);
     }
     if cfg!(test) {
         return crate::data_location::test_home().join("game");
@@ -8421,7 +8423,8 @@ pub fn {f}("
     }
 
     /// With portable.marker beside the exe, the portable root resolves to the exe's directory,
-    /// and data_dir / game_home / build_dir all resolve inside it instead of AppData.
+    /// and data_dir / game_home / build_dir all resolve inside it instead of AppData — even when
+    /// HORIZON_LAUNCHER_HOME names an external directory.
     #[test]
     fn portable_root_resolves_inside_extracted_directory() {
         const ACTOR: &str = "HORIZON_PORTABLE_TEST_ACTOR";
@@ -8439,6 +8442,9 @@ pub fn {f}("
                     "--exact",
                     "backend::tests::portable_root_resolves_inside_extracted_directory",
                 ])
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_LAUNCHER_LOCATION_FILE", tempfile::tempdir().expect("temp dir").path().join("location.json"))
                 .env(ACTOR, "1")
                 .status()
                 .unwrap()
@@ -8472,6 +8478,9 @@ pub fn {f}("
                     "--exact",
                     "backend::tests::portable_game_home_is_not_inside_versions",
                 ])
+                .env("HORIZON_LAUNCHER_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_HOME", tempfile::tempdir().expect("temp dir").path())
+                .env("HORIZON_LAUNCHER_LOCATION_FILE", tempfile::tempdir().expect("temp dir").path().join("location.json"))
                 .env(ACTOR, "1")
                 .status()
                 .unwrap()
