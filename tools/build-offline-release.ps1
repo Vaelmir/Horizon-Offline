@@ -1,6 +1,7 @@
 ﻿param(
     [string]$BaseZip,
-    [string]$OutDir = (Join-Path $PSScriptRoot "..\dist")
+    [string]$OutDir = (Join-Path $PSScriptRoot "..\dist"),
+    [switch]$Compact
 )
 $ErrorActionPreference = 'Stop'
 
@@ -210,9 +211,46 @@ $clientHash = (Get-FileHash -Algorithm SHA256 (Join-Path $versionDir "horizon-cl
 - Junction creation falls back to a synced copy on non-NTFS drives.
 "@ | Set-Content -LiteralPath (Join-Path $stage "CHANGELOG-build.md") -Encoding ASCII
 
-$zip = Join-Path $OutDir ("horizon-windows-x64-release-offline-" + (Get-Date -Format "yyyyMMdd-HHmm") + ".zip")
+$zipName = "horizon-windows-x64-release-offline-" + (Get-Date -Format "yyyyMMdd-HHmm")
+if ($Compact) { $zipName += "-compact" }
+$zip = Join-Path $OutDir ($zipName + ".zip")
 if (Test-Path -LiteralPath $zip) { Remove-Item -LiteralPath $zip -Force }
-Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+if ($Compact) {
+    # Compact profile: include only files needed for download-and-prepare,
+    # excluding the bulk Minecraft asset payload (minecraft/, linked-minecraft/,
+    # server-jars/, benchmarks/, cache/, telemetry/, run-leases/).
+    $compactStage = Join-Path $env:TEMP ("horizon-offline-compact-" + $PID)
+    if (Test-Path -LiteralPath $compactStage) { Remove-Item -LiteralPath $compactStage -Recurse -Force }
+    New-Item -ItemType Directory -Path $compactStage | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $compactStage "versions\26.3") -Force | Out-Null
+
+    Copy-Item -LiteralPath $launcher -Destination (Join-Path $compactStage "horizon-launcher.exe") -Force
+    Copy-Item -LiteralPath $client -Destination (Join-Path $compactStage "versions\26.3\horizon-client.exe") -Force
+    Copy-Item -LiteralPath $prepare -Destination (Join-Path $compactStage "versions\26.3\horizon-prepare.exe") -Force
+    Copy-Item -LiteralPath (Join-Path $stage "versions\26.3\.installed") -Destination (Join-Path $compactStage "versions\26.3\.installed") -Force
+    Copy-Item -LiteralPath (Join-Path $stage "versions\26.3\research-lock.json") -Destination (Join-Path $compactStage "versions\26.3\research-lock.json") -Force
+    Copy-Item -LiteralPath (Join-Path $stage "CHANGELOG-build.md") -Destination (Join-Path $compactStage "CHANGELOG-build.md") -Force
+
+    $toolsSrc = Join-Path $stage "versions\26.3\tools"
+    if (Test-Path -LiteralPath $toolsSrc) {
+        Copy-Item -LiteralPath $toolsSrc -Destination (Join-Path $compactStage "versions\26.3\tools") -Recurse -Force
+    }
+    $modsSrc = Join-Path $stage "versions\26.3\mods"
+    if (Test-Path -LiteralPath $modsSrc) {
+        Copy-Item -LiteralPath $modsSrc -Destination (Join-Path $compactStage "versions\26.3\mods") -Recurse -Force
+    }
+    foreach ($cfg in @("settings.json", "servers.dat", "horizon_official_server.txt", "PROVENANCE.json")) {
+        $cfgPath = Join-Path $stage $cfg
+        if (Test-Path -LiteralPath $cfgPath) {
+            Copy-Item -LiteralPath $cfgPath -Destination (Join-Path $compactStage $cfg) -Force
+        }
+    }
+
+    Compress-Archive -Path (Join-Path $compactStage "*") -DestinationPath $zip -CompressionLevel Optimal
+    Remove-Item -LiteralPath $compactStage -Recurse -Force
+} else {
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
+}
 $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash
 $zipSize = (Get-Item -LiteralPath $zip).Length
 Remove-Item -LiteralPath $stage -Recurse -Force
