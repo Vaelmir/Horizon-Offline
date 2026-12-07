@@ -968,6 +968,17 @@ pub fn portable_subdir(subdir: &str) -> Option<PathBuf> {
     path_inside_portable_root(&dir).then_some(dir)
 }
 
+/// A child directory of `parent` validated against the portable root. If the resolved path
+/// escapes, returns `parent` instead (always safe inside the package). Used for nested output
+/// directories like `build/native`, `build/rust`, `horizon/logs`, etc.
+pub fn portable_child_dir(parent: &Path, child: &str) -> PathBuf {
+    let dir = parent.join(child);
+    if is_portable() && !path_inside_portable_root(&dir) {
+        return parent.to_path_buf();
+    }
+    dir
+}
+
 /// Whether `path` is inside the portable root. Resolves symlinks/junctions, handles Windows
 /// case-insensitivity, and checks path-component boundaries so that `root2/evil` is not confused
 /// with `root/evil`. Portable mode never writes outside it. Returns `false` if either path
@@ -1007,16 +1018,31 @@ pub fn path_inside_portable_root(path: &Path) -> bool {
 /// Walk `path` up to its deepest existing ancestor (or symlink target) and canonicalize it.
 /// Non-existent descendants are resolved through their nearest existing parent so that
 /// `C:\root\minecraft\assets\objects\foo` is checked through `C:\root\minecraft` even when
-/// `foo` doesn't exist yet. Returns `None` if canonicalization fails at any step.
+/// `foo` doesn't exist yet. Returns `None` if any step cannot be stat'd or canonicalized —
+/// a permission error or other metadata failure does not fall back to an unverified path.
 fn resolve_path_ancestors(path: &Path) -> Option<PathBuf> {
     let mut current = path.to_path_buf();
-    while !current.exists() && !current.is_symlink() {
-        match current.parent() {
-            Some(parent) => current = parent.to_path_buf(),
-            None => return None,
+    loop {
+        match current.metadata() {
+            Ok(meta) => {
+                if meta.is_symlink() {
+                    return current.canonicalize().ok();
+                }
+                // Existing non-symlink: canonicalize from here.
+                return current.canonicalize().ok();
+            }
+            Err(e) => match e.kind() {
+                std::io::ErrorKind::NotFound => {
+                    match current.parent() {
+                        Some(parent) => current = parent.to_path_buf(),
+                        None => return None,
+                    }
+                }
+                // Any other error (permission denied, etc.): fail closed.
+                _ => return None,
+            },
         }
     }
-    current.canonicalize().ok()
 }
 
 /// Strip the `\\?\` verbatim prefix that `canonicalize` adds on Windows.
@@ -1205,8 +1231,15 @@ pub fn versions_dir() -> PathBuf {
     data_dir().join("versions")
 }
 
+/// The installed version tag's folder. In portable mode, an external junction at
+/// `<root>/versions/<tag>` falls back to `<root>/versions` instead of redirecting writes
+/// outside the package.
 pub fn version_dir(tag: &str) -> PathBuf {
-    versions_dir().join(tag)
+    let dir = versions_dir().join(tag);
+    if is_portable() && !path_inside_portable_root(&dir) {
+        return versions_dir();
+    }
+    dir
 }
 
 pub(crate) const COMPLETE: &str = ".installed";
@@ -2389,13 +2422,13 @@ pub fn java_game(
     let player = account::java_player()?;
     let minecraft = minecraft_dir(None)?;
     let id = mojang::relative(&game.minecraft)?;
-    let natives = minecraft.join("natives").join(&id);
+    let natives = portable_child_dir(&minecraft, "natives");
+    let _natives_id = portable_child_dir(&natives, id.to_string_lossy().as_ref());
     // Each version and loader profile is fetched once; it then starts offline too.
     let downloaded = |id: &str| -> Result<PathBuf, String> {
-        Ok(minecraft
-            .join("versions")
-            .join(mojang::relative(id)?)
-            .join(".downloaded"))
+        let versions = portable_child_dir(&minecraft, "versions");
+        let tag_dir = portable_child_dir(&versions, mojang::relative(id)?.to_string_lossy().as_ref());
+        Ok(portable_child_dir(&tag_dir, ".downloaded"))
     };
     let marker = downloaded(&game.minecraft)?;
     if !marker.is_file() {
@@ -2563,7 +2596,7 @@ fn java(
         ));
     }
     let fetch = crate::downloads::install_metadata;
-    let runtime = minecraft_dir(None)?.join("runtime");
+    let runtime = portable_child_dir(&minecraft_dir(None)?, "runtime");
     let home = mojang::java_runtime_http(&component, &runtime, mojang::JOBS, &fetch, &mojang::CANCEL, log)
         .map_err(|e| {
         format!("{missing}\n  • Horizon also tried to download Minecraft's own Java from Mojang, but: {e}")
@@ -2973,12 +3006,12 @@ pub fn set_no_ai(on: bool) -> Result<(), String> {
 
 /// The game's logs (`latest.log` and the day archives), as it writes them in its home.
 pub fn logs_dir() -> PathBuf {
-    game_home().join("logs")
+    portable_child_dir(&game_home(), "logs")
 }
 
 /// Where the game writes `crash-<date>_<time>-client.txt` when it crashes.
 pub fn crash_reports_dir() -> PathBuf {
-    game_home().join("crash-reports")
+    portable_child_dir(&game_home(), "crash-reports")
 }
 
 /// The crash reports in `dir`, oldest first (their names sort by time).
@@ -4286,7 +4319,11 @@ pub struct Staged {
 /// has its own folder in here, `<pid>-<nonce>`, named after the process that made it, because a
 /// stage waits there until its window closes and other launchers stage updates meanwhile.
 pub fn update_work_dir() -> PathBuf {
-    data_dir().join(".launcher-update")
+    let dir = data_dir().join(".launcher-update");
+    if is_portable() && !path_inside_portable_root(&dir) {
+        return data_dir();
+    }
+    dir
 }
 
 /// How long a stage whose process has gone is kept: the installer may still be working from it.

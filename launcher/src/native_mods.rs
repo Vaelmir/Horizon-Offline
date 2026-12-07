@@ -319,7 +319,7 @@ pub fn is_native(version: &str) -> bool {
 }
 
 pub(crate) fn root() -> PathBuf {
-    backend::build_dir().join("native")
+    backend::portable_child_dir(&backend::build_dir(), "native")
 }
 
 /// The build's log, kept until the next build.
