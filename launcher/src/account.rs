@@ -2484,7 +2484,20 @@ fn session_file(
         // Offline play: carry the offline player identity (name + deterministic UUID,
         // no token/xuid) so the game launch consumer can use it directly instead of
         // re-deriving it from `java_player()`.
-        out.offline_player = Some(crate::java_launch::Player::offline(name));
+        let player = crate::java_launch::Player::offline(name);
+        // Pass the offline player identity through env so the actual game process receives
+        // it (name + deterministic UUID, no Microsoft token/xuid).
+        out.env.push((
+            "HORIZON_OFFLINE_PLAYER",
+            serde_json::to_string(&json!({
+                "name": player.name,
+                "uuid": player.uuid,
+                "token": player.token,
+                "xuid": player.xuid,
+            }))
+            .unwrap_or_default(),
+        ));
+        out.offline_player = Some(player);
     }
     out
 }

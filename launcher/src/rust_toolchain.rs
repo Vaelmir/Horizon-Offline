@@ -369,9 +369,13 @@ impl Toolchain {
         // gcc, as, ld — and `cargo install`'s build — put scratch files in the temp dir,
         // which has to be a path they can open too: the build's own, never the player's
         // (#5189: a Cyrillic user name makes the player's unreadable by MinGW-w64).
-        let tmp = match backend::portable_child_dir(&backend::build_dir(), "tmp") {
+        let build = match backend::build_dir_validated() {
             Ok(dir) => dir,
-            Err(_) => backend::build_dir().join("tmp"),
+            Err(_) => backend::build_dir(),
+        };
+        let tmp = match backend::portable_child_dir(&build, "tmp") {
+            Ok(dir) => dir,
+            Err(_) => build.join("tmp"),
         };
         if fs::create_dir_all(&tmp).is_ok() {
             cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
@@ -557,19 +561,21 @@ pub fn outside_configs() -> Option<PathBuf> {
 
 /// Where toolchains live: `<build dir>/rust/` ([`backend::build_dir`] — a path the tools can
 /// read, which the data folder's isn't on Windows with a non-ASCII user name, #5189).
+pub fn root_validated() -> Result<PathBuf, String> {
+    backend::portable_child_dir(&backend::build_dir_validated()?, "rust")
+}
+
 pub fn root() -> PathBuf {
-    match backend::portable_child_dir(&backend::build_dir(), "rust") {
-        Ok(dir) => dir,
-        Err(_) => backend::build_dir(),
-    }
+    root_validated().unwrap_or_else(|_| backend::build_dir())
 }
 
 /// The Cargo home of native builds (downloaded crates, horizon-mixins), never the player's own.
+pub fn cargo_home_validated() -> Result<PathBuf, String> {
+    backend::portable_child_dir(&backend::build_dir_validated()?, "cargo")
+}
+
 pub fn cargo_home() -> PathBuf {
-    match backend::portable_child_dir(&backend::build_dir(), "cargo") {
-        Ok(dir) => dir,
-        Err(_) => backend::build_dir(),
-    }
+    cargo_home_validated().unwrap_or_else(|_| backend::build_dir())
 }
 
 fn dir_for(host: &Host) -> PathBuf {

@@ -4604,7 +4604,7 @@ pub(crate) fn already_in_place(installed: Option<&str>, tag: &str) -> bool {
 /// a newer one (updated from the command line or another window), there is nothing to do.
 pub fn self_update(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
     if let Some(staged) = stage_update(release, &progress)? {
-        let work = update_work_dir();
+        let work = update_work_dir_validated()?;
         let target = update_target();
         let placed = lock_update(&update_lock_file(&target)).and_then(|_lock| {
             // An installer may have put this release in while this one downloaded.
@@ -4636,7 +4636,7 @@ pub fn stage_update(release: &Release, progress: impl Fn(f32)) -> Result<Option<
         return Ok(None);
     }
     let sha256 = signed_digest(&release.tag, launcher_asset().unwrap_or_default())?;
-    let work = update_work_dir();
+    let work = update_work_dir_validated()?;
     remove_abandoned_stages(&work, std::time::SystemTime::now(), process_alive);
     let stage = new_stage_folder(&work)?;
     let staged = fill_stage(&stage, &release.tag, &url, size, &sha256, &progress);
@@ -9296,6 +9296,8 @@ pub fn {f}("
         let dir = game_home();
         // Falls back to portable root itself, not the junction target.
         assert_eq!(dir, parent);
+        // Validated writer rejects `<root>/horizon` junction.
+        assert!(game_home_validated().is_err());
         let _ = std::fs::remove_dir_all(&gh_dir);
     }
 
@@ -9436,12 +9438,18 @@ pub fn {f}("
         // `versions/<tag>` falls back to `versions_dir()`, never through the junction.
         assert_eq!(version_dir("26.3"), versions_dir());
         assert!(path_inside_portable_root(&version_dir("26.3")));
+        // Validated writer rejects `versions/<tag>` junction.
+        assert!(version_dir_validated("26.3").is_err());
 
         // Nested `build/*` junctions resolve outside: `portable_child_dir` rejects them.
         assert!(portable_child_dir(&build_dir(), "native").is_err());
         assert!(portable_child_dir(&build_dir(), "rust").is_err());
         assert!(portable_child_dir(&build_dir(), "cargo").is_err());
         assert!(portable_child_dir(&build_dir(), "tmp").is_err());
+        // Validated writers reject nested `build/*` junctions.
+        assert!(crate::native_mods::root_validated().is_err());
+        assert!(crate::rust_toolchain::root_validated().is_err());
+        assert!(crate::rust_toolchain::cargo_home_validated().is_err());
 
         // `horizon/logs` and `horizon/crash-reports` junctions resolve outside.
         assert!(logs_dir().is_err());
@@ -9450,10 +9458,26 @@ pub fn {f}("
         // `.launcher-update` falls back to the portable root.
         assert_eq!(update_work_dir(), data_dir());
         assert!(path_inside_portable_root(&update_work_dir()));
+        // Validated writer rejects `.launcher-update` junction.
+        assert!(update_work_dir_validated().is_err());
 
         // Junctions at `server-jars` and `minecraft/runtime` resolve outside the root.
         assert!(!path_inside_portable_root(&parent.join("server-jars")));
         assert!(!path_inside_portable_root(&parent.join("minecraft").join("runtime")));
+
+        // No write is redirected into the parent directory: no test file appears in the
+        // external junction target.
+        let test_file = target.join("must-not-exist.txt");
+        assert!(!test_file.exists(), "external junction target was written to");
+
+        // Normal non-junction destinations still work: a temp file can be written inside
+        // the portable root.
+        let normal = parent.join("versions").join("normal-tag");
+        let _ = fs::create_dir_all(&normal);
+        let marker = normal.join(COMPLETE);
+        fs::write(&marker, "").unwrap();
+        assert!(marker.is_file());
+        let _ = fs::remove_dir_all(&normal);
     }
 }
 

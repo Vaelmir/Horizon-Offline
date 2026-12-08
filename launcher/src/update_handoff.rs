@@ -289,7 +289,7 @@ fn install(staged: &Staged) -> Result<(), String> {
         &backend::update_lock_file(&target),
         || backend::installed_launcher_version(&target),
         staged,
-        &backend::update_work_dir(),
+        &backend::update_work_dir_validated()?,
         backend::place_staged,
     )
 }

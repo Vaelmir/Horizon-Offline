@@ -318,11 +318,15 @@ pub fn is_native(version: &str) -> bool {
     version.starts_with(PREFIX)
 }
 
+pub(crate) fn root_validated() -> Result<PathBuf, String> {
+    backend::portable_child_dir(&backend::build_dir_validated()?, "native")
+}
+
+/// The native-mods root: `<build dir>/native/`, validated to stay inside the portable root.
+/// Falls back to `build_dir()` when validation fails (read-only/display callers keep working);
+/// writers should use [`root_validated`] so an unsafe junction aborts instead of redirecting.
 pub(crate) fn root() -> PathBuf {
-    match backend::portable_child_dir(&backend::build_dir(), "native") {
-        Ok(dir) => dir,
-        Err(_) => backend::build_dir(),
-    }
+    root_validated().unwrap_or_else(|_| backend::build_dir())
 }
 
 /// The build's log, kept until the next build.
@@ -334,8 +338,9 @@ pub fn log_path() -> PathBuf {
 /// emptied. The error says why it couldn't, so the Build log page can show it instead of
 /// the old file's contents.
 pub fn clear_log() -> Result<(), String> {
-    fs::create_dir_all(root()).map_err(|e| e.to_string())?;
-    fs::write(log_path(), "").map_err(|e| format!("{}: {e}", log_path().display()))
+    let dir = root_validated()?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join("build.log"), "").map_err(|e| format!("{}: {e}", dir.join("build.log").display()))
 }
 
 /// Starts a build attempt's log from the window: [`clear_log`] under the build lease, so a

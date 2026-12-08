@@ -677,8 +677,12 @@ impl Launcher {
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let mut accounts = Accounts::load();
                             accounts.offline_selected = None;
-                            if accounts.save().is_ok() {
-                                this.accounts = accounts;
+                            match accounts.save() {
+                                Ok(()) => {
+                                    this.accounts = accounts;
+                                    this.client_error = None;
+                                }
+                                Err(e) => this.client_error = Some(format!("Could not save: {e}")),
                             }
                             cx.notify();
                         }),
@@ -691,8 +695,13 @@ impl Launcher {
                         cx.listener(move |this, _: &ClickEvent, _, cx| {
                             let mut accounts = Accounts::load();
                             if accounts.play_as_offline(&name).is_ok() {
-                                accounts.save().ok();
-                                this.accounts = accounts;
+                                match accounts.save() {
+                                    Ok(()) => {
+                                        this.accounts = accounts;
+                                        this.client_error = None;
+                                    }
+                                    Err(e) => this.client_error = Some(format!("Could not save: {e}")),
+                                }
                             }
                             cx.notify();
                         }),
@@ -704,8 +713,13 @@ impl Launcher {
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let mut accounts = Accounts::load();
                     accounts.remove_offline(&remove_name);
-                    accounts.save().ok();
-                    this.accounts = accounts;
+                    match accounts.save() {
+                        Ok(()) => {
+                            this.accounts = accounts;
+                            this.client_error = None;
+                        }
+                        Err(e) => this.client_error = Some(format!("Could not save: {e}")),
+                    }
                     cx.notify();
                 }),
             );
@@ -743,22 +757,35 @@ impl Launcher {
     fn add_offline_account(&mut self, cx: &mut Context<Self>, name: String) {
         let name = name.trim().to_owned();
         if !account::Accounts::valid_offline_name(&name) {
-            // TODO: show error inline
+            self.client_error = Some(
+                "Say an offline name of 1 to 16 letters, digits or _.".into(),
+            );
+            cx.notify();
             return;
         }
         let mut accounts = Accounts::load();
         if accounts.offline.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
             // Already exists: just select it.
             accounts.offline_selected = Some(name);
-            accounts.save().ok();
-            self.accounts = accounts;
+            match accounts.save() {
+                Ok(()) => {
+                    self.accounts = accounts;
+                    self.client_error = None;
+                }
+                Err(e) => self.client_error = Some(format!("Could not save offline account: {e}")),
+            }
             cx.notify();
             return;
         }
         accounts.offline.push(name.clone());
         accounts.offline_selected = Some(name);
-        accounts.save().ok();
-        self.accounts = accounts;
+        match accounts.save() {
+            Ok(()) => {
+                self.accounts = accounts;
+                self.client_error = None;
+            }
+            Err(e) => self.client_error = Some(format!("Could not save offline account: {e}")),
+        }
         cx.notify();
     }
 
