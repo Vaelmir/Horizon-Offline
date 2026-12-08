@@ -160,7 +160,7 @@ pub(super) fn build(
     rlibs: &HashMap<&str, PathBuf>,
     crates: &HashMap<&str, String>,
     sdk: &Identity,
-    rustc: impl Fn(&str) -> std::process::Command,
+    rustc: impl Fn(&str) -> Result<std::process::Command, String>,
 ) -> Result<Option<Patch>, String> {
     let Some(prepared) = prepare(rust, game, out, projects, sdk)? else {
         return Ok(None);
@@ -185,7 +185,7 @@ pub(super) fn build(
             compiled.push((name.clone(), rlib));
             continue;
         }
-        let mut cmd = rustc("2024");
+        let mut cmd = rustc("2024")?;
         cmd.args([
             "--crate-type",
             "rlib",

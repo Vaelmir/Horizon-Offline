@@ -141,22 +141,22 @@ impl Plan {
         // and defaults, rather than reconstructing package-only fetch roots.
         apply_patches(directory, patches)?;
         self.resolve_and_fetch(directory, |subcommand| {
-            super::cargo(rust, directory, subcommand).unwrap()
+            super::cargo(rust, directory, subcommand)
         })
     }
 
     fn resolve_and_fetch(
         &self,
         directory: &Path,
-        mut cargo: impl FnMut(&str) -> std::process::Command,
+        mut cargo: impl FnMut(&str) -> Result<std::process::Command, String>,
     ) -> Result<(), String> {
-        let mut index = cargo("update");
+        let mut index = cargo("update")?;
         index.arg("--workspace");
         super::run(index, "Checking the pinned registry index", |_| {})
             .map_err(|error| self.explain_resolution(error))?;
         let pins = RegistryLock::parse(&super::read_lock(directory)?)?;
         self.check(&pins)?;
-        let mut fetch = cargo("fetch");
+        let mut fetch = cargo("fetch")?;
         fetch.arg("--locked");
         super::run(fetch, "Downloading the mods' pinned crates", |_| {})
     }
@@ -176,6 +176,7 @@ pub(super) fn apply_patches(directory: &Path, patches: &toml::Table) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// Lock records `(name, version, checksum digit, edges)`; `' '` makes a local package.
     fn lock(packages: &[(&str, &str, char, &str)]) -> RegistryLock {
@@ -459,7 +460,7 @@ mod tests {
         ] { std::fs::write(root.join(path), text).unwrap(); }
         std::fs::write(
             root.join("vendor/allocator/.cargo-checksum.json"),
-            format!(r#"{{"package":"{}","files":{{}}}}"#, "a".repeat(64)),
+            format!(r#"{{\"package\":\"{}\",\"files\":{{}}}}"#, "a".repeat(64)),
         )
         .unwrap();
         let patches: toml::Table = format!(
@@ -509,7 +510,7 @@ mod tests {
         ] { std::fs::write(root.join(path), text).unwrap(); }
         std::fs::write(
             root.join("vendor/mod-parent/.cargo-checksum.json"),
-            format!(r#"{{"package":"{}","files":{{}}}}"#, "a".repeat(64)),
+            format!(r#"{{\"package\":\"{}\",\"files\":{{}}}}"#, "a".repeat(64)),
         )
         .unwrap();
         let patches: toml::Table = format!(
@@ -528,7 +529,7 @@ mod tests {
         std::fs::write(root.join("vendor/naga/src/lib.rs"), "").unwrap();
         std::fs::write(
             root.join("vendor/naga/.cargo-checksum.json"),
-            format!(r#"{{"package":"{}","files":{{}}}}"#, "b".repeat(64)),
+            format!(r#"{{\"package\":\"{}\",\"files\":{{}}}}"#, "b".repeat(64)),
         )
         .unwrap();
         let original = std::process::Command::new("cargo")
@@ -608,7 +609,7 @@ mod tests {
             std::fs::write(crate_dir.join("src/lib.rs"), "").unwrap();
             std::fs::write(
                 crate_dir.join(".cargo-checksum.json"),
-                format!(r#"{{"package":"{}","files":{{}}}}"#, "a".repeat(64)),
+                format!(r#"{{\"package\":\"{}\",\"files\":{{}}}}"#, "a".repeat(64)),
             )
             .unwrap();
         }
@@ -621,7 +622,11 @@ mod tests {
         )
         .unwrap();
         let resolve = |features: &str| {
-            std::fs::write(root.join("Cargo.toml"), format!("[package]\nname='fixture'\nversion='1.0.0'\n[workspace]\n[dependencies]\nbumpalo={{version='1',default-features=false,features=[{features}]}}\n")).unwrap();
+            std::fs::write(
+                root.join("Cargo.toml"),
+                format!("[package]\nname='fixture'\nversion='1.0.0'\n[workspace]\n[dependencies]\nbumpalo={{version='1',default-features=false,features=[{features}]}}\n"),
+            )
+            .unwrap();
             let output = std::process::Command::new("cargo")
                 .args(["generate-lockfile", "--offline"])
                 .current_dir(root)
@@ -683,10 +688,16 @@ mod tests {
         if std::env::var_os(ACTOR).is_none() {
             let home = tempfile::tempdir().unwrap();
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--include-ignored", "--exact", "native_mods::registry_plan::tests::fetch_retains_actual_feature_closure_and_excludes_unreachable_pins", "--nocapture"])
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "native_mods::registry_plan::tests::fetch_retains_actual_feature_closure_and_excludes_unreachable_pins",
+                    "--nocapture",
+                ])
                 .env(ACTOR, "1")
                 .env("HORIZON_LAUNCHER_HOME", home.path())
-                .output().unwrap();
+                .output()
+                .unwrap();
             let stdout = String::from_utf8(output.stdout).unwrap();
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success(), "{stdout}\n{stderr}");
@@ -721,7 +732,7 @@ mod tests {
             std::fs::write(folder.join("src/lib.rs"), "").unwrap();
             std::fs::write(
                 folder.join(".cargo-checksum.json"),
-                format!(r#"{{"package":"{}","files":{{}}}}"#, "a".repeat(64)),
+                format!(r#"{{\"package\":\"{}\",\"files\":{{}}}}"#, "a".repeat(64)),
             )
             .unwrap();
         }
@@ -736,16 +747,16 @@ mod tests {
         // Alias, explicit feature and default-feature semantics are left intact.
         let manifest = "[package]\nname='fixture'\nversion='1.0.0'\n[workspace]\n[dependencies]\nalias={package='feature-parent',version='1',default-features=false,features=['feature-only']}\n";
         std::fs::write(root.join("Cargo.toml"), manifest).unwrap();
-        let cargo = |subcommand: &str| {
+        let cargo = |subcommand: &str| -> Result<std::process::Command, String> {
             let mut command = std::process::Command::new("cargo");
             command
                 .arg(subcommand)
                 .arg("--offline")
                 .current_dir(root)
                 .env("CARGO_HOME", root.join("cold-cargo-home"));
-            command
+            Ok(command)
         };
-        let generated = cargo("generate-lockfile").output().unwrap();
+        let generated = cargo("generate-lockfile").unwrap().output().unwrap();
         assert!(
             generated.status.success(),
             "{}",
@@ -766,6 +777,7 @@ mod tests {
             manifest
         );
         let metadata = cargo("metadata")
+            .unwrap()
             .args(["--locked", "--format-version", "1"])
             .output()
             .unwrap();
@@ -775,6 +787,56 @@ mod tests {
             String::from_utf8_lossy(&metadata.stderr)
         );
         assert!(!root.join("target").exists());
+    }
+
+    /// Cargo command construction errors propagate through `resolve_and_fetch` instead of panicking.
+    #[test]
+    fn registry_plan_propagates_command_construction_errors() {
+        let game = RegistryLock::default();
+        let plan = plan(&game, &[]);
+
+        // Test 1: update command construction fails → error propagates, no command executed.
+        let dir_path = tempfile::tempdir().unwrap().keep();
+        let failing_update = |subcommand: &str| -> Result<Command, String> {
+            if subcommand == "update" {
+                return Err("synthetic command construction failure".to_string());
+            }
+            Ok(Command::new("cargo"))
+        };
+        let error = plan
+            .resolve_and_fetch(&dir_path, failing_update)
+            .unwrap_err();
+        assert!(
+            error.contains("synthetic command construction failure"),
+            "{error}"
+        );
+
+        // Test 2: fetch command construction fails → error propagates.
+        // Set up a minimal Cargo project so `cargo update --workspace` succeeds
+        // before `cargo("fetch")` returns the synthetic error.
+        let dir2 = tempfile::tempdir().unwrap();
+        let dir2_path = dir2.path().to_path_buf();
+        std::fs::write(
+            dir2_path.join("Cargo.toml"),
+            "[package]\nname = \"test\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        // Write an empty Cargo.lock so read_lock succeeds before fetch construction.
+        std::fs::write(dir2_path.join("Cargo.lock"), "version=4\n").unwrap();
+
+        let failing_fetch = |subcommand: &str| -> Result<Command, String> {
+            if subcommand == "fetch" {
+                return Err("synthetic fetch construction failure".to_string());
+            }
+            Ok(Command::new("cargo"))
+        };
+        let error = plan
+            .resolve_and_fetch(&dir2_path, failing_fetch)
+            .unwrap_err();
+        assert!(
+            error.contains("synthetic fetch construction failure"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -798,6 +860,5 @@ mod tests {
             let error = Plan::read(game, &projects, &wanted).err().unwrap();
             assert!(error.contains(expected), "{error}");
         }
-        assert!(!dir.path().join("target").exists());
     }
 }

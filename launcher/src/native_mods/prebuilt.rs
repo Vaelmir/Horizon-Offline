@@ -523,20 +523,24 @@ fn standard_library(rust: &Toolchain) -> Result<PathBuf, String> {
 /// rustc with the prebuilt game's settings, its libraries and `out`'s on the search path, and the
 /// native libraries the game's build scripts link (`native/`: the `windows` crates' import
 /// libraries).
-fn rustc(rust: &Toolchain, game: &Path, out: &Path, edition: &str) -> Command {
+fn rustc(rust: &Toolchain, game: &Path, out: &Path, edition: &str) -> Result<Command, String> {
     let mut cmd = rustc_with(
         rust,
         &[&game.join("deps"), &game.join("host"), out],
         edition,
-    );
+    )?;
     cmd.arg("-L")
         .arg(format!("native={}", game.join("native").display()));
-    cmd
+    Ok(cmd)
 }
 
 /// rustc with the prebuilt game's settings and only `search` as dependency search paths.
-pub(super) fn rustc_with(rust: &Toolchain, search: &[&Path], edition: &str) -> Command {
-    let mut cmd = rust.command(&rust.rustc()).unwrap();
+pub(super) fn rustc_with(
+    rust: &Toolchain,
+    search: &[&Path],
+    edition: &str,
+) -> Result<Command, String> {
+    let mut cmd = rust.command(&rust.rustc())?;
     rust_toolchain::low_priority(&mut cmd);
     cmd.args([
         "--edition",
@@ -557,10 +561,10 @@ pub(super) fn rustc_with(rust: &Toolchain, search: &[&Path], edition: &str) -> C
         cmd.arg("-L")
             .arg(format!("dependency={}", folder.display()));
     }
-    cmd
+    Ok(cmd)
 }
 
-/// How an instance's native mods are built against the prebuilt game: chosen once, from the whole
+/// rustc with the prebuilt game's settings, its libraries and `out`'s on the search path, and the
 /// set of mods, and never changed after a failure (SDK design §1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Route {
@@ -739,7 +743,7 @@ pub(super) fn compile(
             let facade = &generated[id];
             fs::write(&source, &facade.source).map_err(|e| e.to_string())?;
             let rlib = out.join(format!("libinternals_{id}.rlib"));
-            let mut cmd = rustc(rust, game, out, "2024");
+            let mut cmd = rustc(rust, game, out, "2024")?;
             cmd.args(["--crate-type", "rlib", "--crate-name", "internals"])
                 .arg("-C")
                 .arg(format!("metadata={id}"))
@@ -824,7 +828,7 @@ pub(super) fn compile(
         let saved = library.with_extension("fingerprint");
         let unchanged =
             library.is_file() && fs::read_to_string(&saved).ok().as_deref() == Some(&fingerprint);
-        let mut cmd = rustc(rust, game, out, "2024");
+        let mut cmd = rustc(rust, game, out, "2024")?;
         cmd.args(["--crate-type", "dylib", "--crate-name", "horizon_patch"]);
         for (name, path) in wrapper_externs(&deps)? {
             cmd.arg("--extern")
@@ -899,7 +903,7 @@ pub(super) fn compile_mod<'a>(
     project: &api::Project<'_>,
     declared: &[dependencies::Dependency],
     out: &Path,
-    rustc: impl Fn(&str) -> Command,
+    rustc: impl Fn(&str) -> Result<Command, String>,
     library: impl Fn(&str) -> &'a PathBuf,
     rlibs: &std::collections::HashMap<&str, PathBuf>,
     entry: &str,
@@ -924,7 +928,7 @@ pub(super) fn compile_mod<'a>(
             .and_then(toml::Value::as_str)
             .unwrap_or("src/lib.rs"),
     );
-    let mut cmd = rustc(edition);
+    let mut cmd = rustc(edition)?;
     fs::write(source.with_file_name("__horizon_entry.rs"), entry).map_err(|e| e.to_string())?;
     let mut root = fs::read_to_string(&source).map_err(|e| e.to_string())?;
     check_entry_root(&root, id)?;
@@ -1175,7 +1179,7 @@ pub(super) fn runtime_libraries(
 #[cfg(test)]
 mod tests {
     #[test]
-    fn library_command_omits_executable_link_args() {
+    fn library_command_omits_executable_link_args() -> Result<(), String> {
         let sdk: super::Identity = serde_json::from_value(serde_json::json!({
             "commit": "test", "rustc": "test", "target": "test", "side": "client",
             "link_args": ["-Wl,-stack_size,0x8800000"]
@@ -1190,7 +1194,7 @@ mod tests {
             std::path::Path::new("game"),
             std::path::Path::new("out"),
             "2024",
-        );
+        )?;
         let args: Vec<_> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -1203,6 +1207,7 @@ mod tests {
         if cfg!(target_os = "linux") {
             assert!(args.iter().any(|arg| arg.contains("$ORIGIN")));
         }
+        Ok(())
     }
 
     #[test]
