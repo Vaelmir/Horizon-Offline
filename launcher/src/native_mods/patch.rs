@@ -566,11 +566,8 @@ pub(super) fn prepare<'a>(
     clear_output_dir(&patched)?;
     // With no rows (only modules or bridges), the crate compiles as generated.
     let patched = if let Some(tool) = &tool {
-        super::run(
-            super::apply(rust, tool, &workspace, &mods, &patched),
-            "Applying the mixins to their functions",
-            |_| {},
-        )?;
+        let cmd = super::apply(rust, tool, &workspace, &mods, &patched)?;
+        super::run(cmd, "Applying the mixins to their functions", |_| {})?;
         patched
     } else {
         workspace.clone()

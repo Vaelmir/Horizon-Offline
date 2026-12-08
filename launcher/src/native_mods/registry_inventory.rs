@@ -376,7 +376,7 @@ pub(super) fn read(
     rust: &crate::rust_toolchain::Toolchain,
     workspace: &std::path::Path,
 ) -> Result<Metadata, String> {
-    let output = super::cargo(rust, workspace, "metadata")
+    let output = super::cargo(rust, workspace, "metadata")?
         .args([
             "--offline",
             "--format-version",

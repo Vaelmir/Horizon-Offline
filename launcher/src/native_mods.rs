@@ -388,8 +388,9 @@ fn logged<T, E: From<String>>(
 /// unsafe tree.
 fn lease(progress: &dyn Fn(Step)) -> Result<Result<crate::native_cache::Cache, String>, String> {
     let mut waiting = false;
+    let build = backend::build_dir_validated()?;
     loop {
-        match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+        match crate::native_cache::Cache::acquire(&build) {
             // Stop pressed as the holder let go still ends the build here, before anything.
             Ok(cache) => return check_cancelled().map(|()| Ok(cache)),
             Err(crate::native_cache::Error::Busy) => {}
@@ -1551,7 +1552,7 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         .join(format!("horizon-mixins{}", std::env::consts::EXE_SUFFIX));
     if !bin.is_file() {
         progress(Step::Tool);
-        let mut cmd = rust.command(&rust.cargo()).unwrap();
+        let mut cmd = rust.command(&rust.cargo())?;
         rust_toolchain::low_priority(&mut cmd);
         rust.configure_cargo(&mut cmd);
         cmd.args([
@@ -1584,17 +1585,23 @@ fn prepare_mixins_source(source: &Path, prepared: &Path) -> Result<(), String> {
 /// `horizon-mixins apply`: the mods in `mods` applied to `source`, into `out`. It runs
 /// `cargo metadata`, so it gets the launcher's toolchain like a build does: on a computer with no
 /// Rust of its own, a plain command found no cargo (E_METADATA).
-fn apply(rust: &Toolchain, tool: &Path, source: &Path, mods: &Path, out: &Path) -> Command {
-    let mut cmd = rust.command(tool).unwrap();
+fn apply(
+    rust: &Toolchain,
+    tool: &Path,
+    source: &Path,
+    mods: &Path,
+    out: &Path,
+) -> Result<Command, String> {
+    let mut cmd = rust.command(tool)?;
     cmd.arg("apply").arg("--workspace").arg(source);
     cmd.arg("--mods").arg(mods).arg("--out").arg(out);
-    cmd
+    Ok(cmd)
 }
 
 /// The launcher's cargo running `subcommand` on the workspace `dir`, at low priority, with only
 /// the workspace's own Cargo configuration ([`compile`]).
-fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
-    let mut cmd = rust.command(&rust.cargo()).unwrap();
+fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Result<Command, String> {
+    let mut cmd = rust.command(&rust.cargo())?;
     rust_toolchain::low_priority(&mut cmd);
     rust.configure_cargo(&mut cmd);
     cmd.arg(subcommand);
@@ -1603,7 +1610,7 @@ fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
         cmd.arg("--config").arg(config);
     }
     cmd.arg("--manifest-path").arg(dir.join("Cargo.toml"));
-    cmd
+    Ok(cmd)
 }
 
 fn read_lock(dir: &Path) -> Result<String, String> {
@@ -3743,7 +3750,8 @@ mod tests {
             Path::new("/src"),
             Path::new("/mods"),
             Path::new("/out"),
-        );
+        )
+        .unwrap();
         let path = cmd
             .get_envs()
             .find(|(k, _)| *k == "PATH")

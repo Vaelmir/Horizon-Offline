@@ -75,7 +75,7 @@ fn discover_catalog(folder: &Path, game: &Path) -> Result<Vec<ListedInternal>, E
     api::stage(&stage, &projects, &declared, &resolution, &listed)?;
     let rust = rust_toolchain::install(|_| {})?;
     let mod_dir = stage.join("native-api").join(&bundle.manifest.id);
-    let mut cmd = super::cargo(&rust, &stage, "check");
+    let mut cmd = super::cargo(&rust, &stage, "check")?;
     cmd.args(["--message-format=json", "-p", &projects[0].package, "--lib"])
         .env("CARGO_TARGET_DIR", cache.join("target"))
         .env(
@@ -162,7 +162,7 @@ fn catalog_for_mod(folder: &Path, cache_root: &Path) -> Result<PathBuf, Error> {
             let rust = rust_toolchain::install(|_| {})?;
             let tool = super::tool(&rust, &bundle.native().mixins, &|_| {})?;
             super::run(
-                super::apply(&rust, &tool, prepared, input, fresh),
+                super::apply(&rust, &tool, prepared, input, fresh)?,
                 "horizon-mixins",
                 |_| {},
             )

@@ -1145,7 +1145,7 @@ fn session_files_are_private_and_complete() {
 }
 
 /// Offline play carries the player identity (name + deterministic offline UUID, no token/xuid)
-/// through `GameSession.offline_player` and through `HORIZON_OFFLINE_PLAYER` in `env`, so the
+/// through `GameSession.offline_player` and through `HORIZON_PLAYER_NAME` in `env`, so the
 /// actual game process receives it without any Microsoft credentials.
 #[test]
 fn session_file_carries_offline_player_identity() {
@@ -1166,24 +1166,17 @@ fn session_file_carries_offline_player_identity() {
     assert_eq!(player.xuid, "");
     // No fake Microsoft session file is created for offline play.
     assert!(env.file.is_none());
-    // The identity rides through env so the game process receives it.
+    // The selected offline name rides through HORIZON_PLAYER_NAME so the game process
+    // consumes it during identity initialization (--name, HORIZON_PLAYER_NAME,
+    // horizon-player.txt). No shared horizon-player.txt race, no silently ignored write.
     let offline_env = env
         .env
         .iter()
-        .find(|(k, _)| *k == "HORIZON_OFFLINE_PLAYER")
-        .expect("HORIZON_OFFLINE_PLAYER env var set");
-    let v: serde_json::Value = serde_json::from_str(&offline_env.1).unwrap();
-    assert_eq!(v["name"], "Notch");
-    assert_eq!(v["uuid"], crate::account::Accounts::offline_uuid("Notch"));
-    assert_eq!(v["token"], "offline");
-    assert_eq!(v["xuid"], "");
-    // The client reads horizon-player.txt from player_dir() (the game's working dir).
-    // The launcher writes it so offline_name::load_or_create() finds the selected name
-    // instead of generating a random PlayerXXXXX one.
-    let player_file = dir.join("horizon-player.txt");
-    assert!(player_file.is_file());
-    let content = std::fs::read_to_string(&player_file).unwrap();
-    assert_eq!(content, "name:Notch\n");
+        .find(|(k, _)| *k == "HORIZON_PLAYER_NAME")
+        .expect("HORIZON_PLAYER_NAME env var set");
+    assert_eq!(offline_env.1, "Notch");
+    // No horizon-player.txt is written by the launcher; each process keeps its own name.
+    assert!(!dir.join("horizon-player.txt").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

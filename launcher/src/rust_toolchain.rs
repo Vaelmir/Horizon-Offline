@@ -371,9 +371,22 @@ impl Toolchain {
         // (#5189: a Cyrillic user name makes the player's unreadable by MinGW-w64).
         let build = backend::build_dir_validated()?;
         let tmp = backend::portable_child_dir(&build, "tmp")?;
-        if fs::create_dir_all(&tmp).is_ok() {
-            cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
-        }
+        fs::create_dir_all(&tmp).map_err(|e| {
+            format!(
+                "Could not create the build temp directory {}: {e}",
+                tmp.display(),
+            )
+        })?;
+        // Verify the temp directory is still inside the portable root.
+        backend::path_inside_portable_root(&tmp)
+            .then_some(())
+            .ok_or_else(|| {
+                format!(
+                    "Build temp directory {} escapes the portable root",
+                    tmp.display()
+                )
+            })?;
+        cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
         // MinGW-w64's windres starts gcc through the command processor `ComSpec` names (#16889).
         if cfg!(windows) {
             let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"));
@@ -1086,13 +1099,16 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
 }
 
 /// Removes every toolchain, the native builds' Cargo home and their scratch folder.
+/// All deletion destinations are validated before anything is deleted: an unsafe
+/// junction at `<root>/build` can never redirect removal into the portable root.
 pub fn remove() -> Result<(), String> {
-    let build = backend::build_dir();
-    for dir in [
-        root(),
-        cargo_home(),
+    let build = backend::build_dir_validated()?;
+    let destinations = [
+        root_validated()?,
+        cargo_home_validated()?,
         backend::portable_child_dir(&build, "tmp")?,
-    ] {
+    ];
+    for dir in destinations {
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }

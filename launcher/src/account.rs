@@ -2502,25 +2502,12 @@ fn session_file(
         // no token/xuid) so the game launch consumer can use it directly instead of
         // re-deriving it from `java_player()`.
         let player = crate::java_launch::Player::offline(name);
-        // Write the offline player name to horizon-player.txt so the client picks it up
-        // via offline_name::load_or_create(), producing a deterministic offline UUID
-        // that matches what the launcher selected.
-        let _ = std::fs::write(
-            game_home.join("horizon-player.txt"),
-            format!("name:{name}\n"),
-        );
-        // Pass the offline player identity through env so the actual game process receives
-        // it (name + deterministic UUID, no Microsoft token/xuid).
-        out.env.push((
-            "HORIZON_OFFLINE_PLAYER",
-            serde_json::to_string(&json!({
-                "name": player.name,
-                "uuid": player.uuid,
-                "token": player.token,
-                "xuid": player.xuid,
-            }))
-            .unwrap_or_default(),
-        ));
+        // Pass the selected offline name through the established per-process
+        // HORIZON_PLAYER_NAME input, which the client consumes during identity
+        // initialization (--name, HORIZON_PLAYER_NAME, horizon-player.txt).
+        // Avoids a shared horizon-player.txt race between concurrent launches
+        // and never silently ignores a write failure.
+        out.env.push(("HORIZON_PLAYER_NAME", player.name.clone()));
         out.offline_player = Some(player);
     }
     out

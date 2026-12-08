@@ -141,7 +141,7 @@ impl Plan {
         // and defaults, rather than reconstructing package-only fetch roots.
         apply_patches(directory, patches)?;
         self.resolve_and_fetch(directory, |subcommand| {
-            super::cargo(rust, directory, subcommand)
+            super::cargo(rust, directory, subcommand).unwrap()
         })
     }
 
