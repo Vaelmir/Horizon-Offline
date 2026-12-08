@@ -813,7 +813,9 @@ mod tests {
 
         // Test 2: fetch command construction fails → error propagates.
         // Set up a minimal Cargo project so `cargo update --workspace` succeeds
-        // before `cargo("fetch")` returns the synthetic error.
+        // before `cargo("fetch")` returns the synthetic error. Every command is
+        // executed from the isolated temporary directory so the real repository
+        // Cargo.lock is never touched.
         let dir2 = tempfile::tempdir().unwrap();
         let dir2_path = dir2.path().to_path_buf();
         std::fs::write(
@@ -828,7 +830,9 @@ mod tests {
             if subcommand == "fetch" {
                 return Err("synthetic fetch construction failure".to_string());
             }
-            Ok(Command::new("cargo"))
+            let mut cmd = Command::new("cargo");
+            cmd.current_dir(&dir2_path);
+            Ok(cmd)
         };
         let error = plan
             .resolve_and_fetch(&dir2_path, failing_fetch)
