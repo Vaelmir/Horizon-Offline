@@ -2033,19 +2033,15 @@ pub fn launch(
     // Offline accounts play without Microsoft authentication.
     let offline_selected = accounts.offline_selected.clone();
     if let Some(name) = offline_selected {
-        if let Some(_account) = accounts
-            .accounts
-            .iter()
-            .find(|a| a.name.eq_ignore_ascii_case(&name))
-        {
+        // Validate against the offline account list, not Microsoft accounts.
+        if accounts.offline.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
             return Ok(Launch {
                 offline: Some(format!("Playing offline as {name}.")),
                 ..Launch::default()
             });
         }
-        // Offline name no longer in accounts: clear the offline selection.
+        // Offline name no longer in the offline list: clear only that selection.
         accounts.offline_selected = None;
-        accounts.offline.clear();
         accounts.save().ok();
     }
 
@@ -2646,6 +2642,13 @@ fn java_player_with(
     accounts: &mut Accounts,
 ) -> Result<crate::java_launch::Player, String> {
     let pass = launch(ep, client_id, store, accounts).map_err(|e| e.to_string())?;
+
+    // Offline accounts play without Microsoft authentication: build an offline player identity.
+    if pass.offline.is_some() && accounts.offline_selected.is_some() {
+        let name = accounts.offline_selected.clone().unwrap();
+        return Ok(crate::java_launch::Player::offline(&name));
+    }
+
     let kept = || {
         let order = accounts.selected().into_iter().chain(&accounts.accounts);
         order

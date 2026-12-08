@@ -1027,7 +1027,7 @@ pub fn path_inside_portable_root(path: &Path) -> bool {
 fn resolve_path_ancestors(path: &Path) -> Option<PathBuf> {
     let mut current = path.to_path_buf();
     loop {
-        match current.metadata() {
+        match current.symlink_metadata() {
             Ok(meta) => {
                 if meta.is_symlink() {
                     return current.canonicalize().ok();
@@ -1144,13 +1144,13 @@ fn tool_safe(path: &Path) -> bool {
 /// link (horizon-mixins refuses one, and macOS's /tmp is one). On Windows, when the resolved
 /// path isn't [`tool_safe`], [`windows_build_dir`] names the same folder a way MinGW-w64 can open.
 /// In portable mode it is `<portable-root>/build`. If `<root>/build` is an unsafe junction,
-/// falls back to `<root>` itself (always safe) instead of any installed-mode path.
+/// fails closed with an error instead of falling through to installed-mode paths.
 pub fn build_dir() -> PathBuf {
     // Portable: keep the build inside the extracted directory. An unsafe junction at
     // <root>/build falls back to <root> itself — never to HORIZON_LAUNCHER_HOME, configured
     // roots, ProgramData, or any installed-mode fallback.
     if is_portable() {
-        return portable_subdir("build").unwrap_or_else(|| data_dir());
+        return portable_child_dir(&data_dir(), "build").unwrap_or_else(|_| data_dir());
     }
     // Tests keep it inside their scratch launcher folder (`data_dir`).
     if std::env::var_os("HORIZON_LAUNCHER_HOME").filter(|h| !h.is_empty()).is_some() {
@@ -1226,11 +1226,11 @@ fn short_path(path: &Path) -> Option<PathBuf> {
 }
 
 /// The installed-versions folder. In portable mode, `<root>/versions` is validated: an external
-/// junction there falls back to `<root>` itself (always safe) instead of redirecting writes
+/// junction there fails closed with an error rather than redirecting version installs
 /// outside the package.
 pub fn versions_dir() -> PathBuf {
     if is_portable() {
-        return portable_subdir("versions").unwrap_or_else(|| data_dir());
+        return portable_child_dir(&data_dir(), "versions").unwrap_or_else(|_| data_dir());
     }
     data_dir().join("versions")
 }
@@ -2972,12 +2972,12 @@ pub fn prepare_in_process(options: &prepare::Options, log: &dyn Fn(String)) -> R
 /// In portable mode it is `<portable-root>/horizon`. A junction there is rejected.
 pub fn game_home() -> PathBuf {
     // Portable: keep the game's home inside the extracted directory, next to the launcher.
-    if let Some(dir) = portable_subdir("horizon") {
+    if let Some(dir) = portable_child_dir(&data_dir(), "horizon").ok() {
         return dir;
     }
     // In portable mode with an unsafe junction at <root>/horizon, fall back to the root itself
-    // (always safe since the launcher runs from it) instead of leaking outside the package.
-    if portable_root().is_some() {
+    // (always inside the portable root since the launcher runs from it).
+    if is_portable() {
         return data_dir();
     }
     if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
@@ -3010,19 +3010,13 @@ pub fn set_no_ai(on: bool) -> Result<(), String> {
 // ----- Logs and crash reports ---------------------------------------------------------------------
 
 /// The game's logs (`latest.log` and the day archives), as it writes them in its home.
-pub fn logs_dir() -> PathBuf {
-    match portable_child_dir(&game_home(), "logs") {
-        Ok(dir) => dir,
-        Err(_) => game_home().join("logs"),
-    }
+pub fn logs_dir() -> Result<PathBuf, String> {
+    portable_child_dir(&game_home(), "logs")
 }
 
 /// Where the game writes `crash-<date>_<time>-client.txt` when it crashes.
-pub fn crash_reports_dir() -> PathBuf {
-    match portable_child_dir(&game_home(), "crash-reports") {
-        Ok(dir) => dir,
-        Err(_) => game_home().join("crash-reports"),
-    }
+pub fn crash_reports_dir() -> Result<PathBuf, String> {
+    portable_child_dir(&game_home(), "crash-reports")
 }
 
 /// The crash reports in `dir`, oldest first (their names sort by time).
@@ -3044,7 +3038,7 @@ fn crash_reports_in(dir: &Path) -> Vec<PathBuf> {
 
 /// The newest crash report, if any.
 pub fn newest_crash_report() -> Option<PathBuf> {
-    crash_reports_in(&crash_reports_dir()).pop()
+    crash_reports_dir().ok().and_then(|dir| crash_reports_in(&dir).pop())
 }
 
 /// The newest crash report the game playing in `home` wrote at or after `since` (one from the
@@ -3267,11 +3261,16 @@ fn tail_of(file: &Path, lines: usize) -> Result<String, String> {
 pub fn read_logs(lines: usize, crash: bool) -> Result<(PathBuf, String), String> {
     if crash {
         let path = newest_crash_report()
-            .ok_or_else(|| format!("No crash report in {}.", crash_reports_dir().display()))?;
+            .ok_or_else(|| {
+                format!(
+                    "No crash report in {}.",
+                    crash_reports_dir().unwrap_or_default().display()
+                )
+            })?;
         let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         return Ok((path, text));
     }
-    let path = logs_dir().join("latest.log");
+    let path = logs_dir()?.join("latest.log");
     let text = tail_of(&path, lines.max(1))?;
     Ok((path, text))
 }
@@ -4331,10 +4330,11 @@ pub struct Staged {
 /// stage waits there until its window closes and other launchers stage updates meanwhile.
 pub fn update_work_dir() -> PathBuf {
     let dir = data_dir().join(".launcher-update");
-    if is_portable() && !path_inside_portable_root(&dir) {
-        return data_dir();
+    if is_portable() {
+        portable_child_dir(&data_dir(), ".launcher-update").unwrap_or_else(|_| data_dir())
+    } else {
+        dir
     }
-    dir
 }
 
 /// How long a stage whose process has gone is kept: the installer may still be working from it.

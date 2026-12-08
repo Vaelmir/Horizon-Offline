@@ -22,6 +22,18 @@ pub struct Player {
     pub xuid: String,
 }
 
+impl Player {
+    /// An offline player identity: no Microsoft token, no Xbox user id.
+    pub fn offline(name: &str) -> Self {
+        Self {
+            name: name.to_owned(),
+            uuid: crate::account::Accounts::offline_uuid(name),
+            token: String::new(),
+            xuid: String::new(),
+        }
+    }
+}
+
 impl std::fmt::Debug for Player {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Player({}, <token hidden>)", self.name)
