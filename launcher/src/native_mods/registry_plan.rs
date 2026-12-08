@@ -796,7 +796,9 @@ mod tests {
         let plan = plan(&game, &[]);
 
         // Test 1: update command construction fails → error propagates, no command executed.
-        let dir_path = tempfile::tempdir().unwrap().keep();
+        // TempDir guard keeps the directory alive for the test and removes it on scope exit.
+        let dir1 = tempfile::tempdir().unwrap();
+        let dir_path = dir1.path().to_path_buf();
         let failing_update = |subcommand: &str| -> Result<Command, String> {
             if subcommand == "update" {
                 return Err("synthetic command construction failure".to_string());
