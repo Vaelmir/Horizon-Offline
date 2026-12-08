@@ -142,6 +142,11 @@ enum AccountCmd {
     },
     /// Play as this account
     Select { who: String },
+    /// Add or select an offline account (plays without Microsoft authentication)
+    Offline {
+        /// The offline player name (1 to 16 letters, digits or _). Lists offline accounts when omitted.
+        name: Option<String>,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1559,15 +1564,21 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             }
             // Who plays this launch only.
             let who = match account {
-                Some(who) => Some(
-                    Accounts::load()
-                        .find(&who)
-                        .ok_or_else(|| {
-                            format!("No signed-in account {who}. See `horizon-launcher account`.")
-                        })?
-                        .uuid
-                        .clone(),
-                ),
+                Some(who) => {
+                    let mut accounts = Accounts::load();
+                    if let Some(acc) = accounts.find(&who) {
+                        Some(acc.uuid.clone())
+                    } else if let Some(name) = accounts.find_offline_name(&who) {
+                        // Offline account: select it and save so session_for_game() can find it.
+                        accounts.play_as_offline(&name)?;
+                        accounts.save()?;
+                        None
+                    } else {
+                        return Err(format!(
+                            "No signed-in account {who}. See `horizon-launcher account`."
+                        ));
+                    }
+                }
                 None => None,
             };
             let mut cmd = backend::client_as(
@@ -1862,7 +1873,7 @@ fn java(action: JavaCmd, as_json: bool) -> Result<(), String> {
     use horizon_launcher::java;
     match action {
         JavaCmd::List => {
-            let mut all = java::mojang_runtimes(&java::runtimes_dir());
+            let mut all = java::mojang_runtimes(&java::runtimes_dir()?);
             all.extend(java::installed());
             if as_json {
                 json(serde_json::json!(all));
@@ -2020,6 +2031,17 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                     };
                     println!("{mark} {}  {}  {}{why}", a.name, a.uuid, status.label());
                 }
+                if !accounts.offline.is_empty() {
+                    println!("Offline accounts:");
+                    for name in &accounts.offline {
+                        let mark = if accounts.offline_selected.as_deref() == Some(name) {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        println!("{mark} {name}  (offline)");
+                    }
+                }
                 if !accounts.has_owner(account::store()) {
                     println!(
                         "{} {}",
@@ -2108,6 +2130,33 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             accounts.save()?;
             println!("The game plays as {}.", a.name);
         }
+        AccountCmd::Offline { name } => match name {
+            Some(name) => {
+                let name = name.trim().to_owned();
+                if !account::Accounts::valid_offline_name(&name) {
+                    return Err(format!(
+                        "Offline name must be 1 to 16 letters, digits or underscore: {name}"
+                    ));
+                }
+                accounts.play_as_offline(&name)?;
+                accounts.save()?;
+                println!("Offline account {name} added/selected.");
+            }
+            None => {
+                if accounts.offline.is_empty() {
+                    println!("No offline accounts.");
+                } else {
+                    for name in &accounts.offline {
+                        let mark = if accounts.offline_selected.as_deref() == Some(name) {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        println!("{mark} {name}");
+                    }
+                }
+            }
+        },
     }
     Ok(())
 }

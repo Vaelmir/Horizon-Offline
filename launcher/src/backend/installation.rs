@@ -14,7 +14,7 @@ pub(crate) fn install_as(
         .asset
         .clone()
         .ok_or_else(|| crate::refusals::no_build(Some(tag)))?;
-    let root = versions_dir();
+    let root = versions_dir_validated()?;
     let partial = root.join(format!(".{tag}.partial"));
     let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
@@ -49,7 +49,7 @@ pub(crate) fn install_as(
         )
         .map_err(|e| e.to_string())?;
     }
-    let target = version_dir(tag);
+    let target = version_dir_validated(tag)?;
     let _ = fs::remove_dir_all(&target);
     fs::rename(&top, &target).map_err(|e| e.to_string())?;
     crate::run_leases::publish(&target).map_err(crate::native_mods::cache_error)?;

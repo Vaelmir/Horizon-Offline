@@ -7,6 +7,7 @@
 //! unpacks them into the launcher's data folder. No rustup or player-installed compiler is used.
 //! Windows also gets a pinned C/link toolchain: WinLibs for x64 and LLVM-MinGW for ARM64.
 use crate::backend;
+use crate::backend::PORTABLE_MARKER;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::Read;
@@ -345,7 +346,7 @@ impl Toolchain {
     /// the player's rustup, compiler-wrapper or compiler-flag settings ([`scrubbed`]). On Windows it
     /// opens no console window: cargo is a console program, and the launcher has none to share, so
     /// each build showed an empty one for as long as it ran (#4770).
-    pub fn command(&self, program: &Path) -> Command {
+    pub fn command(&self, program: &Path) -> Result<Command, String> {
         self.command_through(program, crate::proxy::for_programs())
     }
 
@@ -353,7 +354,7 @@ impl Toolchain {
     /// fetches the crates and horizon-mixins itself and doesn't read the launcher's settings, so the
     /// Settings page's proxy is handed to it (#16718). Without one it reads `HTTPS_PROXY` from the
     /// environment, as the launcher does.
-    fn command_through(&self, program: &Path, proxy: Option<String>) -> Command {
+    fn command_through(&self, program: &Path, proxy: Option<String>) -> Result<Command, String> {
         let mut cmd = crate::process::command(program);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mingw = self.host.c_toolchain.map(|_| self.mingw_bin());
@@ -365,14 +366,32 @@ impl Toolchain {
         }
         cmd.env("PATH", std::env::join_paths(paths).unwrap_or(path))
             .env("RUSTC", self.rustc())
-            .env("CARGO_HOME", cargo_home());
+            .env("CARGO_HOME", cargo_home_validated()?);
         // gcc, as, ld — and `cargo install`'s build — put scratch files in the temp dir,
         // which has to be a path they can open too: the build's own, never the player's
         // (#5189: a Cyrillic user name makes the player's unreadable by MinGW-w64).
-        let tmp = backend::build_dir().join("tmp");
-        if fs::create_dir_all(&tmp).is_ok() {
-            cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
+        let build = backend::build_dir_validated()?;
+        let tmp = backend::portable_child_dir(&build, "tmp")?;
+        fs::create_dir_all(&tmp).map_err(|e| {
+            format!(
+                "Could not create the build temp directory {}: {e}",
+                tmp.display(),
+            )
+        })?;
+        // In portable mode, verify the temp directory is inside the portable root.
+        // Installed mode has no portable root, so this check is skipped there:
+        // `portable_root()` is None and `path_inside_portable_root` returns false.
+        if backend::is_portable() {
+            backend::path_inside_portable_root(&tmp)
+                .then_some(())
+                .ok_or_else(|| {
+                    format!(
+                        "Build temp directory {} escapes the portable root",
+                        tmp.display()
+                    )
+                })?;
         }
+        cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
         // MinGW-w64's windres starts gcc through the command processor `ComSpec` names (#16889).
         if cfg!(windows) {
             let root = std::env::var_os("SystemRoot").or_else(|| std::env::var_os("windir"));
@@ -412,7 +431,7 @@ impl Toolchain {
                 .env("WINDRES", windres)
                 .env("CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER", cc);
         }
-        cmd
+        Ok(cmd)
     }
 
     /// Adds the ARM64-specific Rust flags Cargo needs for Windows imports and a self-contained
@@ -438,7 +457,7 @@ impl Toolchain {
     /// `rustc --version`, once the toolchain answers.
     pub fn version(&self) -> Result<String, String> {
         let out = self
-            .command(&self.rustc())
+            .command(&self.rustc())?
             .arg("--version")
             .output()
             .map_err(|e| format!("Rust {VERSION} doesn't start: {e}"))?;
@@ -554,17 +573,25 @@ pub fn outside_configs() -> Option<PathBuf> {
 
 /// Where toolchains live: `<build dir>/rust/` ([`backend::build_dir`] — a path the tools can
 /// read, which the data folder's isn't on Windows with a non-ASCII user name, #5189).
+pub fn root_validated() -> Result<PathBuf, String> {
+    backend::portable_child_dir(&backend::build_dir_validated()?, "rust")
+}
+
 pub fn root() -> PathBuf {
-    backend::build_dir().join("rust")
+    root_validated().unwrap_or_else(|_| backend::build_dir())
 }
 
 /// The Cargo home of native builds (downloaded crates, horizon-mixins), never the player's own.
-pub fn cargo_home() -> PathBuf {
-    backend::build_dir().join("cargo")
+pub fn cargo_home_validated() -> Result<PathBuf, String> {
+    backend::portable_child_dir(&backend::build_dir_validated()?, "cargo")
 }
 
-fn dir_for(host: &Host) -> PathBuf {
-    root().join(format!("{VERSION}-{}", host.target))
+pub fn cargo_home() -> PathBuf {
+    cargo_home_validated().unwrap_or_else(|_| backend::build_dir())
+}
+
+fn dir_for(host: &Host) -> Result<PathBuf, String> {
+    root_validated().map(|root| root.join(format!("{VERSION}-{}", host.target)))
 }
 
 const COMPLETE: &str = ".installed";
@@ -572,10 +599,10 @@ const COMPLETE: &str = ".installed";
 /// The toolchain, when it is installed. An incomplete Windows C/link toolchain is reinstalled.
 pub fn installed() -> Option<Toolchain> {
     let host = host()?;
-    let toolchain = Toolchain {
-        dir: dir_for(host),
-        host,
+    let Ok(dir) = dir_for(host) else {
+        return None;
     };
+    let toolchain = Toolchain { dir, host };
     if !(toolchain.dir.join(COMPLETE).is_file() && toolchain.compiler_available()) {
         return None;
     }
@@ -680,11 +707,12 @@ pub fn install_until(
             )
         }
     })?;
-    let dir = dir_for(host);
-    let partial = root().join(format!(".{VERSION}-{}.partial", host.target));
+    let dir = dir_for(host)?;
+    let root = root_validated()?;
+    let partial = root.join(format!(".{VERSION}-{}.partial", host.target));
     let _ = fs::remove_dir_all(&partial);
     fs::create_dir_all(&partial).map_err(|e| e.to_string())?;
-    let unpacked = unpack_all(host, &partial, &progress, stop);
+    let unpacked = unpack_all(host, &partial, &root, &progress, stop);
     if unpacked.is_err() {
         let _ = fs::remove_dir_all(&partial);
     }
@@ -706,6 +734,7 @@ pub fn install_until(
 fn unpack_all(
     host: &'static Host,
     partial: &Path,
+    root: &Path,
     progress: &impl Fn(f32),
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
@@ -716,7 +745,7 @@ fn unpack_all(
     let count = (host.components.len() + usize::from(host.c_toolchain.is_some())) as f32;
     for (i, &(name, sha256, bytes)) in host.components.iter().enumerate() {
         let file = format!("{name}-{VERSION}-{}.tar.gz", host.target);
-        let archive = root().join(format!(".{file}"));
+        let archive = root.join(format!(".{file}"));
         let step = |f: f32| progress((i as f32 + f) / count);
         let what = format!("Rust {VERSION} ({name})");
         download_archive(
@@ -733,7 +762,7 @@ fn unpack_all(
         unpacked.map_err(|e| failed(&what, e))?;
     }
     if let Some(compiler) = host.c_toolchain {
-        let archive = root().join(format!(".{}.zip", compiler.directory));
+        let archive = root.join(format!(".{}.zip", compiler.directory));
         let done = host.components.len() as f32;
         let step = |f: f32| progress((done + f) / count);
         download_archive(
@@ -1077,8 +1106,16 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
 }
 
 /// Removes every toolchain, the native builds' Cargo home and their scratch folder.
+/// All deletion destinations are validated before anything is deleted: an unsafe
+/// junction at `<root>/build` can never redirect removal into the portable root.
 pub fn remove() -> Result<(), String> {
-    for dir in [root(), cargo_home(), backend::build_dir().join("tmp")] {
+    let build = backend::build_dir_validated()?;
+    let destinations = [
+        root_validated()?,
+        cargo_home_validated()?,
+        backend::portable_child_dir(&build, "tmp")?,
+    ];
+    for dir in destinations {
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -1423,7 +1460,7 @@ mod tests {
     }
 
     fn the_command_uses_only(toolchain: &Toolchain) {
-        let cmd = toolchain.command(&toolchain.cargo());
+        let cmd = toolchain.command(&toolchain.cargo()).unwrap();
         let env: Vec<(String, Option<String>)> = cmd
             .get_envs()
             .map(|(k, v)| {
@@ -1456,7 +1493,9 @@ mod tests {
             host: &HOSTS[0],
         };
         let proxy = |setting: Option<&str>| {
-            let cmd = toolchain.command_through(&toolchain.cargo(), setting.map(String::from));
+            let cmd = toolchain
+                .command_through(&toolchain.cargo(), setting.map(String::from))
+                .unwrap();
             cmd.get_envs()
                 .find(|(name, _)| *name == "CARGO_HTTP_PROXY")
                 .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
@@ -1472,13 +1511,14 @@ mod tests {
     /// open a non-ASCII %TEMP%, like the one under a Cyrillic user name.
     #[test]
     fn the_command_uses_the_builds_own_temp_dir() {
-        let tmp = backend::build_dir().join("tmp");
+        let build = backend::build_dir_validated().unwrap();
+        let tmp = backend::portable_child_dir(&build, "tmp").unwrap();
         for host in HOSTS {
             let toolchain = Toolchain {
                 dir: PathBuf::from("/rust/1.99.1-x"),
                 host,
             };
-            let cmd = toolchain.command(&toolchain.cargo());
+            let cmd = toolchain.command(&toolchain.cargo()).unwrap();
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 let value = cmd
                     .get_envs()
@@ -1673,7 +1713,7 @@ mod tests {
             host,
         };
         fs::create_dir_all(toolchain.mingw_bin()).unwrap();
-        let mut cmd = toolchain.command(&toolchain.cargo());
+        let mut cmd = toolchain.command(&toolchain.cargo()).unwrap();
         toolchain.configure_cargo(&mut cmd);
         let path = cmd
             .get_envs()
@@ -1703,7 +1743,7 @@ mod tests {
             .find(|h| h.target == WINDOWS_ARM64_TARGET)
             .unwrap();
         let toolchain = Toolchain { dir, host };
-        let cmd = toolchain.command(&toolchain.cargo());
+        let cmd = toolchain.command(&toolchain.cargo()).unwrap();
         let env: Vec<(String, Option<String>)> = cmd
             .get_envs()
             .map(|(k, v)| {
@@ -1727,7 +1767,7 @@ mod tests {
             value("AR_aarch64_pc_windows_gnullvm"),
             Some(toolchain.mingw_bin().join(exe("llvm-ar")).to_str().unwrap())
         );
-        let mut cargo = toolchain.command(&toolchain.cargo());
+        let mut cargo = toolchain.command(&toolchain.cargo()).unwrap();
         toolchain.configure_cargo(&mut cargo);
         let args: Vec<String> = cargo
             .get_args()
@@ -1863,7 +1903,7 @@ mod tests {
         assert!(rust.compiler_available(), "managed LLVM-MinGW is complete");
 
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let mut cargo = rust.command(&rust.cargo());
+        let mut cargo = rust.command(&rust.cargo()).unwrap();
         low_priority(&mut cargo);
         rust.configure_cargo(&mut cargo);
         cargo
@@ -1960,5 +2000,178 @@ mod tests {
         let target_lib = dir.join("lib/rustlib").join(WINDOWS_X64_TARGET).join("lib");
         assert!(!target_lib.join("libLLVM.dylib").exists());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Installed mode (no portable root) accepts a valid build directory for command construction.
+    #[test]
+    fn command_through_accepts_installed_mode_build_dir() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("HORIZON_LAUNCHER_HOME", home.path());
+        let toolchain = Toolchain {
+            dir: home.path().join("rust"),
+            host: HOSTS
+                .iter()
+                .find(|h| h.target == WINDOWS_X64_TARGET)
+                .unwrap(),
+        };
+        let result = toolchain.command(&toolchain.rustc());
+        assert!(
+            result.is_ok(),
+            "installed mode command construction failed: {result:?}"
+        );
+    }
+
+    /// Portable mode rejects an external junction at `<root>/build` in command construction.
+    #[cfg(windows)]
+    #[test]
+    fn command_through_rejects_external_portable_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_JUNCTION_COMMAND_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-junction-command-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "rust_toolchain::tests::command_through_rejects_external_portable_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let build = parent.join("build");
+        let _ = std::fs::remove_dir_all(&build);
+        std::os::windows::fs::symlink_dir(&target, &build).expect("create junction");
+        let toolchain = Toolchain {
+            dir: parent.join("rust"),
+            host: HOSTS
+                .iter()
+                .find(|h| h.target == WINDOWS_X64_TARGET)
+                .unwrap(),
+        };
+        let result = toolchain.command(&toolchain.rustc());
+        assert!(
+            result.is_err(),
+            "external junction build dir must be rejected, got {result:?}"
+        );
+        let _ = std::fs::remove_dir_all(&build);
+    }
+
+    /// Removal fails closed when the portable build directory is an unsafe junction.
+    #[cfg(windows)]
+    #[test]
+    fn remove_rejects_external_portable_junction() {
+        const ACTOR: &str = "HORIZON_PORTABLE_JUNCTION_REMOVE_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let sentinel = home.path().join("sentinel.txt");
+            fs::write(&sentinel, "important launcher data").unwrap();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-junction-remove-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "rust_toolchain::tests::remove_rejects_external_portable_junction",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let sentinel = parent.join("sentinel.txt");
+        assert!(sentinel.is_file(), "portable-root sentinel must exist");
+        let external_sentinel = target.join("external_sentinel.txt");
+        fs::write(&external_sentinel, "external data").unwrap();
+        let build = parent.join("build");
+        let _ = std::fs::remove_dir_all(&build);
+        std::os::windows::fs::symlink_dir(&target, &build).expect("create junction");
+        let result = super::remove();
+        assert!(
+            result.is_err(),
+            "remove must fail closed on unsafe junction, got {result:?}"
+        );
+        assert!(
+            sentinel.is_file(),
+            "portable-root sentinel must remain untouched"
+        );
+        assert!(
+            external_sentinel.is_file(),
+            "external target sentinel must remain untouched"
+        );
+        let _ = std::fs::remove_dir_all(&build);
+    }
+
+    /// Installation fails on an invalid portable destination without writing fallback files.
+    #[cfg(windows)]
+    #[test]
+    fn install_rejects_invalid_portable_destination() {
+        const ACTOR: &str = "HORIZON_PORTABLE_INSTALL_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-install-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "rust_toolchain::tests::install_rejects_invalid_portable_destination",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+        let build = parent.join("build");
+        let _ = std::fs::remove_dir_all(&build);
+        std::os::windows::fs::symlink_dir(&target, &build).expect("create junction");
+        let result = super::install(|_| {});
+        assert!(
+            result.is_err(),
+            "install must fail on invalid portable destination, got {result:?}"
+        );
+        // No partial directory should remain in the portable root as a fallback.
+        assert!(
+            !parent
+                .join(format!(".{VERSION}-{}.partial", WINDOWS_X64_TARGET))
+                .exists(),
+            "no partial install directory should remain in portable root"
+        );
+        let _ = std::fs::remove_dir_all(&build);
     }
 }

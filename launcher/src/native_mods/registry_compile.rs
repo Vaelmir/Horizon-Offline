@@ -47,7 +47,7 @@ fn stage_shared_libraries(
                 .join("Cargo.toml")
         })
         .collect();
-    let mut tree = super::cargo(rust, out, "tree");
+    let mut tree = super::cargo(rust, out, "tree")?;
     tree.args(["--target", rust.host.target]);
     let (packages, users) = metadata.shared_libraries(&roots, sdk, tree)?;
     if packages.is_empty() {
@@ -591,7 +591,7 @@ pub(super) fn compile(
         keep_unchanged_times(out, &previous).map_err(|e| e.to_string())?;
         fs::remove_dir_all(&previous).map_err(|e| e.to_string())?;
     }
-    let mut command = super::cargo(rust, out, "build");
+    let mut command = super::cargo(rust, out, "build")?;
     command
         .args([
             "--workspace",

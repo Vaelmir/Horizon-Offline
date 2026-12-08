@@ -1144,6 +1144,42 @@ fn session_files_are_private_and_complete() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Offline play carries the player identity (name + deterministic offline UUID, no token/xuid)
+/// through `GameSession.offline_player` and through `HORIZON_PLAYER_NAME` in `env`, so the
+/// actual game process receives it without any Microsoft credentials.
+#[test]
+fn session_file_carries_offline_player_identity() {
+    let dir = std::env::temp_dir().join(format!("horizon-offline-player-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pass = Launch {
+        session: None,
+        offline: Some("Playing offline as Notch.".into()),
+        owner: None,
+        unsaved: None,
+    };
+    let env = session_file(&dir, pass, Vec::new(), Some("Notch"));
+    let player = env.offline_player.expect("offline player set");
+    assert_eq!(player.name, "Notch");
+    assert_eq!(player.uuid, crate::account::Accounts::offline_uuid("Notch"));
+    assert_eq!(player.token, "offline");
+    assert_eq!(player.xuid, "");
+    // No fake Microsoft session file is created for offline play.
+    assert!(env.file.is_none());
+    // The selected offline name rides through HORIZON_PLAYER_NAME so the game process
+    // consumes it during identity initialization (--name, HORIZON_PLAYER_NAME,
+    // horizon-player.txt). No shared horizon-player.txt race, no silently ignored write.
+    let offline_env = env
+        .env
+        .iter()
+        .find(|(k, _)| *k == "HORIZON_PLAYER_NAME")
+        .expect("HORIZON_PLAYER_NAME env var set");
+    assert_eq!(offline_env.1, "Notch");
+    // No horizon-player.txt is written by the launcher; each process keeps its own name.
+    assert!(!dir.join("horizon-player.txt").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn client_id_is_configuration() {
     // The run-time variable overrides; empty means not configured.

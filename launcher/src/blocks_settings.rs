@@ -213,6 +213,73 @@ impl Launcher {
                     .flex_col()
                     .child(group("Account", "user").mt_0())
                     .child(accounts)
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(44.))
+                                    .px(px(12.))
+                                    .bg(t.well)
+                                    .border_2()
+                                    .border_color(t.outline)
+                                    .rounded(px(8.))
+                                    .child(
+                                        line_edit::content(
+                                            &self.offline_input,
+                                            &t,
+                                            self.offline_focused,
+                                            false,
+                                            false,
+                                            tr("Offline player name"),
+                                        ),
+                                    )
+                                    .on_key_down(
+                                        cx.listener(
+                                            move |this, ev: &KeyDownEvent, _, cx| {
+                                                match line_edit::handle(
+                                                    &mut this.offline_input,
+                                                    ev,
+                                                    cx,
+                                                ) {
+                                                    line_edit::Key::Enter => {
+                                                        let value =
+                                                            this.offline_input.text().trim().to_owned();
+                                                        if !value.is_empty() {
+                                                            this.add_offline_account(cx, value);
+                                                            this.offline_input =
+                                                                line_edit::LineEdit::new(
+                                                                    String::new(),
+                                                                    16,
+                                                                    44,
+                                                                );
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                    _ => {}
+                                                }
+                                            },
+                                        ),
+                                    ),
+                            )
+                            .child(
+                                button("add-offline-account", "Add offline", Kind::Secondary, &t)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let value = this.offline_input.text().trim().to_owned();
+                                        if !value.is_empty() {
+                                            this.add_offline_account(cx, value);
+                                            this.offline_input =
+                                                line_edit::LineEdit::new(String::new(), 16, 44);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .into_any_element(),
+                            ),
+                    )
                     .child(group("Updates", "reload"))
                     .child(index_row(n + 1, "Horizon", Some(plain(&horizon)), horizon_action, &t))
                     .child(index_row(
@@ -272,15 +339,16 @@ impl Launcher {
                         tr("Logs"),
                         Some(mono(format!(
                             "{}  ·  {}",
-                            short(&backend::logs_dir()),
+                            short(&backend::logs_dir().unwrap_or_default()),
                             tr("crash reports beside it")
                         ))),
                         Some(
                             button("open-logs", "Open", Kind::Secondary, &t)
                                 .on_click(|_, _, cx| {
-                                    let dir = backend::logs_dir();
-                                    let _ = std::fs::create_dir_all(&dir);
-                                    crate::glass_toast::open(cx, &dir);
+                                    if let Ok(dir) = backend::logs_dir() {
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        crate::glass_toast::open(cx, &dir);
+                                    }
                                 })
                                 .into_any_element(),
                         ),
@@ -599,6 +667,88 @@ impl Launcher {
     pub(crate) fn account_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let (mut rows, mut n) = self.microsoft_rows(cx);
+        // Offline accounts: local names that play without Microsoft authentication.
+        for (i, name) in self.accounts.offline.clone().into_iter().enumerate() {
+            let plays = self.accounts.offline_selected.as_deref() == Some(&name);
+            let mut actions = div().flex().gap(px(4.));
+            if plays {
+                actions = actions.child(
+                    button(format!("offline-stop-{i}"), "Stop offline", Kind::Ghost, &t).on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let mut accounts = Accounts::load();
+                            accounts.offline_selected = None;
+                            match accounts.save() {
+                                Ok(()) => {
+                                    this.accounts = accounts;
+                                    this.client_error = None;
+                                }
+                                Err(e) => this.client_error = Some(format!("Could not save: {e}")),
+                            }
+                            cx.notify();
+                        }),
+                    ),
+                );
+            } else {
+                let name = name.clone();
+                actions = actions.child(
+                    button(
+                        format!("select-offline-{i}"),
+                        "Play as",
+                        Kind::Secondary,
+                        &t,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            let mut accounts = Accounts::load();
+                            if accounts.play_as_offline(&name).is_ok() {
+                                match accounts.save() {
+                                    Ok(()) => {
+                                        this.accounts = accounts;
+                                        this.client_error = None;
+                                    }
+                                    Err(e) => {
+                                        this.client_error = Some(format!("Could not save: {e}"))
+                                    }
+                                }
+                            }
+                            cx.notify();
+                        },
+                    )),
+                );
+            }
+            let remove_name = name.clone();
+            let remove = button(format!("remove-offline-{i}"), "Remove", Kind::Ghost, &t).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    let mut accounts = Accounts::load();
+                    accounts.remove_offline(&remove_name);
+                    match accounts.save() {
+                        Ok(()) => {
+                            this.accounts = accounts;
+                            this.client_error = None;
+                        }
+                        Err(e) => this.client_error = Some(format!("Could not save: {e}")),
+                    }
+                    cx.notify();
+                }),
+            );
+            actions = actions.child(remove);
+            rows = rows.child(index_row(
+                n,
+                tr("Offline account"),
+                Some(
+                    div()
+                        .child(if plays {
+                            format!("Playing offline as {name}.")
+                        } else {
+                            name
+                        })
+                        .into_any_element(),
+                ),
+                Some(actions.into_any_element()),
+                &t,
+            ));
+            n += 1;
+        }
         n += 1;
         let (title, detail, action) = self.sign_in_parts(cx);
         rows = rows.child(index_row(
@@ -611,8 +761,46 @@ impl Launcher {
         (rows, n)
     }
 
+    /// Add an offline account: the player types a local name, and it is saved for offline play.
+    fn add_offline_account(&mut self, cx: &mut Context<Self>, name: String) {
+        let name = name.trim().to_owned();
+        if !account::Accounts::valid_offline_name(&name) {
+            self.client_error = Some("Say an offline name of 1 to 16 letters, digits or _.".into());
+            cx.notify();
+            return;
+        }
+        let mut accounts = Accounts::load();
+        if accounts
+            .offline
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&name))
+        {
+            // Already exists: just select it.
+            accounts.offline_selected = Some(name);
+            match accounts.save() {
+                Ok(()) => {
+                    self.accounts = accounts;
+                    self.client_error = None;
+                }
+                Err(e) => self.client_error = Some(format!("Could not save offline account: {e}")),
+            }
+            cx.notify();
+            return;
+        }
+        accounts.offline.push(name.clone());
+        accounts.offline_selected = Some(name);
+        match accounts.save() {
+            Ok(()) => {
+                self.accounts = accounts;
+                self.client_error = None;
+            }
+            Err(e) => self.client_error = Some(format!("Could not save offline account: {e}")),
+        }
+        cx.notify();
+    }
+
     /// The Microsoft accounts signed in here: each one's head, name and state, Play as,
-    /// Refresh and Sign out.
+    /// Refresh and Sign out. The rows are numbered from 01; returns them and how many there are.
     pub(crate) fn microsoft_rows(&mut self, cx: &mut Context<Self>) -> (Div, usize) {
         let t = self.theme;
         let mut rows = div().flex().flex_col();
@@ -628,8 +816,12 @@ impl Launcher {
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             let mut accounts = Accounts::load();
                             accounts.selected = None;
-                            if accounts.save().is_ok() {
-                                this.accounts = accounts;
+                            match accounts.save() {
+                                Ok(()) => {
+                                    this.accounts = accounts;
+                                    this.client_error = None;
+                                }
+                                Err(e) => this.client_error = Some(format!("Could not save: {e}")),
                             }
                             cx.notify();
                         }),

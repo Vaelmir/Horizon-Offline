@@ -30,6 +30,11 @@ struct Location {
 }
 
 pub fn bootstrap_path() -> Result<PathBuf> {
+    // Portable: keep the location pointer inside the extracted directory. No environment
+    // override can redirect it outside the portable root.
+    if let Some(root) = crate::backend::portable_root() {
+        return Ok(root.join("location.json"));
+    }
     // Portable installs and tests can keep their location pointer separate from the user profile.
     if let Some(path) = std::env::var_os("HORIZON_LAUNCHER_LOCATION_FILE").filter(|p| !p.is_empty())
     {
@@ -91,6 +96,11 @@ fn remember_startup_error(error: Option<String>) {
 /// applied per root by the caller; fully isolated callers need not read the real bootstrap.
 pub fn configured_roots() -> Result<Option<Roots>> {
     if FORCE_DEFAULT.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    // Portable: the extracted directory itself is the data root, no location pointer needed.
+    // `data_dir`, `game_home` and `build_dir` resolve the portable root directly.
+    if crate::backend::is_portable() {
         return Ok(None);
     }
     // A unit test never reaches the player's real folders: unless it points at a location file

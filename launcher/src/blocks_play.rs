@@ -292,6 +292,25 @@ impl Launcher {
                     ),
                     &t,
                 ));
+            } else if let Some(offline) = &self.accounts.offline_selected {
+                rows = rows.child(index_row(
+                    5,
+                    tr("Offline account"),
+                    Some(
+                        div()
+                            .child(format!("Playing offline as {offline}."))
+                            .into_any_element(),
+                    ),
+                    Some(
+                        button("accounts", "Accounts…", Kind::Ghost, &t)
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.go(Page::Settings);
+                                cx.notify();
+                            }))
+                            .into_any_element(),
+                    ),
+                    &t,
+                ));
             } else if self.accounts.selected().is_none() && account::client_id().is_some() {
                 rows = rows.child(index_row(
                     5,
@@ -660,9 +679,10 @@ impl Launcher {
             button("crash-logs", "Open logs folder", Kind::Secondary, &t)
                 .bg(t.plate)
                 .on_click(|_, _, cx| {
-                    let dir = backend::logs_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    crate::glass_toast::open(cx, &dir);
+                    if let Ok(dir) = backend::logs_dir() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        crate::glass_toast::open(cx, &dir);
+                    }
                 }),
         );
         let discord = self.links.discord.clone();

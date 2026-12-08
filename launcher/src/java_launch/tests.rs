@@ -133,6 +133,38 @@ fn a_modern_version_gets_its_rules_placeholders_and_classpath() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// An offline player gets `--userType legacy` and `--accessToken offline` instead of `msa`.
+#[test]
+fn an_offline_player_gets_offline_user_type() {
+    let dir = scratch("offline-user-type");
+    let (mc, game, natives) = (dir.join("mc"), dir.join("game"), dir.join("natives"));
+    let java = dir.join("java");
+    let p = Player::offline("Notch");
+    let launch = |os| Launch {
+        minecraft: &mc,
+        game_dir: &game,
+        natives: &natives,
+        java: &java,
+        memory_mb: 6144,
+        jvm_args: &[],
+        player: &p,
+        os,
+        window: None,
+        server: None,
+    };
+    let cmd = command(&modern(), &launch("osx")).unwrap();
+    let a = args(&cmd);
+    let at = |s: &str| {
+        a.iter()
+            .position(|x| x == s)
+            .unwrap_or_else(|| panic!("no {s} in {a:?}"))
+    };
+    assert_eq!(a[at("--userType") + 1], "legacy");
+    assert_eq!(a[at("--accessToken") + 1], "offline");
+    assert_eq!(a[at("--xuid") + 1], "");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A 1.8.9-shaped version: `minecraftArguments`, natives unpacked without META-INF, and a
 /// virtual asset index laid out by name.
 #[test]

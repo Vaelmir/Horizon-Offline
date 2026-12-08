@@ -141,7 +141,7 @@ pub(super) fn generate(bundle: &Bundle, update: bool) -> Result<(), String> {
     let work = tempfile::tempdir_in(super::root()).map_err(|e| e.to_string())?;
     stage(bundle, work.path())?;
     let rust = crate::rust_toolchain::install(|_| {})?;
-    let command = super::cargo(&rust, work.path(), "generate-lockfile");
+    let command = super::cargo(&rust, work.path(), "generate-lockfile")?;
     super::run(command, "Resolving registry dependency pins", |_| {})?;
     let text = super::read_lock(work.path())?;
     super::registry_lock::RegistryLock::parse(&text)?;

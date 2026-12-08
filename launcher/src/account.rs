@@ -1693,11 +1693,18 @@ fn keychain_or_why() -> Result<Box<dyn SecretStore>, String> {
 /// Microsoft sign-ins. Linux and FreeBSD: the Secret Service with the secrets file beside it
 /// ([`Layered`], #5095). macOS and Windows: the keychain if it answers. Memory with
 /// `HORIZON_NO_KEYCHAIN` (the launcher's own tests) or no keychain on macOS and Windows (said in the
-/// UI with [`no_keychain`]).
+/// UI with [`no_keychain`]). Portable builds (`portable.marker` beside the exe) always use memory:
+/// credentials last for this session only and are never written to the OS keychain or Credential
+/// Manager, keeping the package self-contained.
 pub fn store() -> &'static dyn SecretStore {
     static STORE: OnceLock<Box<dyn SecretStore>> = OnceLock::new();
     STORE
         .get_or_init(|| {
+            // Portable: never touch the OS keychain or Credential Manager. Credentials are
+            // session-only; the player signs in again after closing the launcher.
+            if crate::backend::is_portable() {
+                return Box::<MemoryStore>::default();
+            }
             #[cfg(all(not(test), any(target_os = "linux", target_os = "freebsd")))]
             if std::env::var_os("HORIZON_NO_KEYCHAIN").is_none() {
                 return Box::new(Layered::new(
@@ -1745,7 +1752,7 @@ pub struct Accounts {
     /// The UUID of the account the game starts with; none: the first one.
     pub selected: Option<String>,
     /// Offline names the player added; no Microsoft account, no owner check.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub offline: Vec<String>,
     /// The offline name Play uses when set; it wins over a selected Microsoft account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1826,6 +1833,24 @@ impl Accounts {
         self.accounts
             .iter()
             .find(|a| a.name.eq_ignore_ascii_case(who) || a.uuid == undashed)
+    }
+
+    /// Find an offline account name by its display name.
+    pub fn find_offline_name(&self, who: &str) -> Option<String> {
+        self.offline
+            .iter()
+            .find(|n| n.eq_ignore_ascii_case(who))
+            .cloned()
+    }
+
+    /// Build an Account for an offline name, with the Minecraft-compatible offline UUID.
+    pub fn offline_account(name: &str) -> Account {
+        Account {
+            uuid: Accounts::offline_uuid(name),
+            name: name.to_owned(),
+            skin: None,
+            cape: None,
+        }
     }
     /// Keep a new or renewed account, its secrets in the store, and select it.
     pub fn add(
@@ -2000,6 +2025,7 @@ pub fn take_unsaved() -> Option<String> {
 /// Edition. The accounts are asked again, the selected one first, until one owns it; each keeps
 /// the answer in the keychain. An account that gets no answer (no network) keeps its last one, so
 /// being offline never blocks a player who passed before, while "doesn't own" blocks at once.
+/// Offline accounts (added by the player) play without Microsoft authentication.
 /// The caller saves `accounts` (renewed names and skins).
 pub fn launch(
     ep: &Endpoints,
@@ -2007,6 +2033,25 @@ pub fn launch(
     store: &dyn SecretStore,
     accounts: &mut Accounts,
 ) -> Result<Launch, NoOwner> {
+    // Offline accounts play without Microsoft authentication.
+    let offline_selected = accounts.offline_selected.clone();
+    if let Some(name) = offline_selected {
+        // Validate against the offline account list, not Microsoft accounts.
+        if accounts
+            .offline
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&name))
+        {
+            return Ok(Launch {
+                offline: Some(format!("Playing offline as {name}.")),
+                ..Launch::default()
+            });
+        }
+        // Offline name no longer in the offline list: clear only that selection.
+        accounts.offline_selected = None;
+        accounts.save().ok();
+    }
+
     let selected = accounts.selected.clone();
     let mut order = accounts.accounts.clone();
     order.sort_by_key(|a| Some(&a.uuid) != selected.as_ref());
@@ -2096,6 +2141,7 @@ pub fn launch(
 /// The owner gate before the game starts: [`launch`], where the account that plays (the selected
 /// one, else the first) must own the game itself, by the services' answer or, when they can't be
 /// asked, its last one. Never another account's ownership for a name of its own.
+/// Offline accounts play without Microsoft authentication and without an ownership check.
 pub fn launch_for_game(
     ep: &Endpoints,
     client_id: Option<&str>,
@@ -2104,6 +2150,10 @@ pub fn launch_for_game(
 ) -> Result<Launch, NoOwner> {
     if accounts.selected().is_none() {
         accounts.selected = accounts.accounts.first().map(|a| a.uuid.clone());
+    }
+    // Offline accounts play without any ownership check.
+    if accounts.offline_selected.is_some() {
+        return launch(ep, client_id, store, accounts);
     }
     let pass = launch(ep, client_id, store, accounts)?;
     let owns = accounts
@@ -2161,7 +2211,7 @@ pub fn write_session_file(
         "name": account.name,
         "uuid": account.uuid,
         "access_token": secrets.minecraft_token,
-        "user_type": "msa",
+        "user_type": if secrets.minecraft_token == "offline" { "legacy" } else { "msa" },
         "xuid": secrets.xuid,
     });
     std::io::Write::write_all(&mut file, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
@@ -2350,6 +2400,9 @@ pub struct GameSession {
     pub offline: Option<String>,
     /// The other accounts' sessions, for splitscreen players (`account_sessions`).
     pub env: Vec<(&'static str, String)>,
+    /// The offline player identity (name, deterministic offline UUID, no token/xuid) when
+    /// playing without a Microsoft account. None when an online session file is used instead.
+    pub offline_player: Option<crate::java_launch::Player>,
 }
 
 /// The owner gate for the game about to start, then the selected account's session in a file
@@ -2370,7 +2423,12 @@ pub fn session_for_game(game_home: &Path) -> Result<GameSession, NoOwner> {
     if let Err(e) = accounts.save_renewed() {
         eprintln!("Horizon: the accounts are not saved: {e}");
     }
-    Ok(session_file(game_home, pass, env))
+    Ok(session_file(
+        game_home,
+        pass,
+        env,
+        accounts.offline_selected.as_deref(),
+    ))
 }
 
 /// [`session_for_game`] for one launch as `who` (`play --account`, a signed-in account): who
@@ -2398,7 +2456,12 @@ pub fn session_for_game_as(game_home: &Path, who: &str) -> Result<GameSession, S
     if let Err(e) = accounts.save_renewed() {
         eprintln!("Horizon: the accounts are not saved: {e}");
     }
-    Ok(session_file(game_home, pass, env))
+    Ok(session_file(
+        game_home,
+        pass,
+        env,
+        accounts.offline_selected.as_deref(),
+    ))
 }
 
 /// The owner gate as `who`, on `accounts`, which keeps its choice of player.
@@ -2418,10 +2481,15 @@ fn launch_as(
 }
 
 /// The game's session files for a launch that passed the gate.
-fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>) -> GameSession {
+fn session_file(
+    game_home: &Path,
+    pass: Launch,
+    env: Vec<(&'static str, String)>,
+    offline_selected: Option<&str>,
+) -> GameSession {
     let mut out = GameSession {
         env,
-        offline: pass.offline,
+        offline: pass.offline.clone(),
         ..GameSession::default()
     };
     if let Some((account, secrets)) = pass.session {
@@ -2429,6 +2497,18 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
             Ok(file) => out.file = Some(file),
             Err(e) => out.offline = Some(e),
         }
+    } else if let Some(name) = offline_selected {
+        // Offline play: carry the offline player identity (name + deterministic UUID,
+        // no token/xuid) so the game launch consumer can use it directly instead of
+        // re-deriving it from `java_player()`.
+        let player = crate::java_launch::Player::offline(name);
+        // Pass the selected offline name through the established per-process
+        // HORIZON_PLAYER_NAME input, which the client consumes during identity
+        // initialization (--name, HORIZON_PLAYER_NAME, horizon-player.txt).
+        // Avoids a shared horizon-player.txt race between concurrent launches
+        // and never silently ignores a write failure.
+        out.env.push(("HORIZON_PLAYER_NAME", player.name.clone()));
+        out.offline_player = Some(player);
     }
     out
 }
@@ -2599,6 +2679,13 @@ fn java_player_with(
     accounts: &mut Accounts,
 ) -> Result<crate::java_launch::Player, String> {
     let pass = launch(ep, client_id, store, accounts).map_err(|e| e.to_string())?;
+
+    // Offline accounts play without Microsoft authentication: build an offline player identity.
+    if pass.offline.is_some() && accounts.offline_selected.is_some() {
+        let name = accounts.offline_selected.clone().unwrap();
+        return Ok(crate::java_launch::Player::offline(&name));
+    }
+
     let kept = || {
         let order = accounts.selected().into_iter().chain(&accounts.accounts);
         order
@@ -2623,20 +2710,21 @@ fn java_player_with(
 /// (`UUID.nameUUIDFromBytes("OfflinePlayer:<name>")`).
 fn md5(data: &[u8]) -> [u8; 16] {
     const S: [u32; 64] = [
-        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-        5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
-        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
     const K: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+        0xeb86d391,
     ];
 
     let mut a: u32 = 0x67452301;
@@ -2656,7 +2744,10 @@ fn md5(data: &[u8]) -> [u8; 16] {
         let mut w = [0u32; 16];
         for i in 0..16 {
             w[i] = u32::from_le_bytes([
-                chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3],
+                chunk[i * 4],
+                chunk[i * 4 + 1],
+                chunk[i * 4 + 2],
+                chunk[i * 4 + 3],
             ]);
         }
         let (mut aa, mut bb, mut cc, mut dd) = (a, b, c, d);

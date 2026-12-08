@@ -318,8 +318,15 @@ pub fn is_native(version: &str) -> bool {
     version.starts_with(PREFIX)
 }
 
+pub(crate) fn root_validated() -> Result<PathBuf, String> {
+    backend::portable_child_dir(&backend::build_dir_validated()?, "native")
+}
+
+/// The native-mods root: `<build dir>/native/`, validated to stay inside the portable root.
+/// Falls back to `build_dir()` when validation fails (read-only/display callers keep working);
+/// writers should use [`root_validated`] so an unsafe junction aborts instead of redirecting.
 pub(crate) fn root() -> PathBuf {
-    backend::build_dir().join("native")
+    root_validated().unwrap_or_else(|_| backend::build_dir())
 }
 
 /// The build's log, kept until the next build.
@@ -331,15 +338,17 @@ pub fn log_path() -> PathBuf {
 /// emptied. The error says why it couldn't, so the Build log page can show it instead of
 /// the old file's contents.
 pub fn clear_log() -> Result<(), String> {
-    fs::create_dir_all(root()).map_err(|e| e.to_string())?;
-    fs::write(log_path(), "").map_err(|e| format!("{}: {e}", log_path().display()))
+    let dir = root_validated()?;
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    fs::write(dir.join("build.log"), "")
+        .map_err(|e| format!("{}: {e}", dir.join("build.log").display()))
 }
 
 /// Starts a build attempt's log from the window: [`clear_log`] under the build lease, so a
 /// build or cleanup already holding it keeps its log, result included (#18469). `Ok(false)`
 /// when one does: the attempt waits for it and starts its log once it has the lease.
 pub fn begin_log() -> Result<bool, String> {
-    match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+    match crate::native_cache::Cache::acquire(&backend::build_dir_validated()?) {
         Err(crate::native_cache::Error::Busy) => Ok(false),
         // Any other failure is the build's to report; the log is still this attempt's.
         _lease => clear_log().map(|()| true),
@@ -349,12 +358,13 @@ pub fn begin_log() -> Result<bool, String> {
 /// Appends `message` (with a newline) to the build log, so a failure that happens before any
 /// command runs is still recorded.
 pub fn append_log(message: &str) -> Result<(), String> {
-    fs::create_dir_all(root()).map_err(|e| format!("{}: {e}", root().display()))?;
+    let dir = root_validated()?;
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut log = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_path())
-        .map_err(|e| format!("{}: {e}", log_path().display()))?;
+        .open(dir.join("build.log"))
+        .map_err(|e| format!("{}: {e}", dir.join("build.log").display()))?;
     writeln!(log, "{message}").map_err(|e| e.to_string())
 }
 
@@ -378,8 +388,9 @@ fn logged<T, E: From<String>>(
 /// unsafe tree.
 fn lease(progress: &dyn Fn(Step)) -> Result<Result<crate::native_cache::Cache, String>, String> {
     let mut waiting = false;
+    let build = backend::build_dir_validated()?;
     loop {
-        match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+        match crate::native_cache::Cache::acquire(&build) {
             // Stop pressed as the holder let go still ends the build here, before anything.
             Ok(cache) => return check_cancelled().map(|()| Ok(cache)),
             Err(crate::native_cache::Error::Busy) => {}
@@ -1541,7 +1552,7 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         .join(format!("horizon-mixins{}", std::env::consts::EXE_SUFFIX));
     if !bin.is_file() {
         progress(Step::Tool);
-        let mut cmd = rust.command(&rust.cargo());
+        let mut cmd = rust.command(&rust.cargo())?;
         rust_toolchain::low_priority(&mut cmd);
         rust.configure_cargo(&mut cmd);
         cmd.args([
@@ -1574,17 +1585,23 @@ fn prepare_mixins_source(source: &Path, prepared: &Path) -> Result<(), String> {
 /// `horizon-mixins apply`: the mods in `mods` applied to `source`, into `out`. It runs
 /// `cargo metadata`, so it gets the launcher's toolchain like a build does: on a computer with no
 /// Rust of its own, a plain command found no cargo (E_METADATA).
-fn apply(rust: &Toolchain, tool: &Path, source: &Path, mods: &Path, out: &Path) -> Command {
-    let mut cmd = rust.command(tool);
+fn apply(
+    rust: &Toolchain,
+    tool: &Path,
+    source: &Path,
+    mods: &Path,
+    out: &Path,
+) -> Result<Command, String> {
+    let mut cmd = rust.command(tool)?;
     cmd.arg("apply").arg("--workspace").arg(source);
     cmd.arg("--mods").arg(mods).arg("--out").arg(out);
-    cmd
+    Ok(cmd)
 }
 
 /// The launcher's cargo running `subcommand` on the workspace `dir`, at low priority, with only
 /// the workspace's own Cargo configuration ([`compile`]).
-fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
-    let mut cmd = rust.command(&rust.cargo());
+fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Result<Command, String> {
+    let mut cmd = rust.command(&rust.cargo())?;
     rust_toolchain::low_priority(&mut cmd);
     rust.configure_cargo(&mut cmd);
     cmd.arg(subcommand);
@@ -1593,7 +1610,7 @@ fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
         cmd.arg("--config").arg(config);
     }
     cmd.arg("--manifest-path").arg(dir.join("Cargo.toml"));
-    cmd
+    Ok(cmd)
 }
 
 fn read_lock(dir: &Path) -> Result<String, String> {
@@ -3733,7 +3750,8 @@ mod tests {
             Path::new("/src"),
             Path::new("/mods"),
             Path::new("/out"),
-        );
+        )
+        .unwrap();
         let path = cmd
             .get_envs()
             .find(|(k, _)| *k == "PATH")

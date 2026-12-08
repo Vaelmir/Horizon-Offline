@@ -160,7 +160,7 @@ pub(super) fn build(
     rlibs: &HashMap<&str, PathBuf>,
     crates: &HashMap<&str, String>,
     sdk: &Identity,
-    rustc: impl Fn(&str) -> std::process::Command,
+    rustc: impl Fn(&str) -> Result<std::process::Command, String>,
 ) -> Result<Option<Patch>, String> {
     let Some(prepared) = prepare(rust, game, out, projects, sdk)? else {
         return Ok(None);
@@ -185,7 +185,7 @@ pub(super) fn build(
             compiled.push((name.clone(), rlib));
             continue;
         }
-        let mut cmd = rustc("2024");
+        let mut cmd = rustc("2024")?;
         cmd.args([
             "--crate-type",
             "rlib",
@@ -566,11 +566,8 @@ pub(super) fn prepare<'a>(
     clear_output_dir(&patched)?;
     // With no rows (only modules or bridges), the crate compiles as generated.
     let patched = if let Some(tool) = &tool {
-        super::run(
-            super::apply(rust, tool, &workspace, &mods, &patched),
-            "Applying the mixins to their functions",
-            |_| {},
-        )?;
+        let cmd = super::apply(rust, tool, &workspace, &mods, &patched)?;
+        super::run(cmd, "Applying the mixins to their functions", |_| {})?;
         patched
     } else {
         workspace.clone()
