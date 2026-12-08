@@ -294,7 +294,7 @@ impl Launcher {
             Ok(dir) => dir,
             Err(e) => {
                 self.prepare_error = Some(format!("Minecraft directory error: {e}"));
-                return;
+                return false;
             }
         };
         self.prepare_log.clear();

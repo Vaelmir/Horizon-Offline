@@ -24,11 +24,13 @@ pub struct Player {
 
 impl Player {
     /// An offline player identity: no Microsoft token, no Xbox user id.
+    /// The access token uses the `"offline"` sentinel so the launch command carries
+    /// `--accessToken offline --userType legacy`, the established offline convention.
     pub fn offline(name: &str) -> Self {
         Self {
             name: name.to_owned(),
             uuid: crate::account::Accounts::offline_uuid(name),
-            token: String::new(),
+            token: "offline".into(),
             xuid: String::new(),
         }
     }
@@ -390,7 +392,7 @@ pub fn command(version: &Value, launch: &Launch) -> Result<Command, String> {
         ("auth_session", format!("token:{}:{}", p.token, p.uuid)),
         ("auth_xuid", p.xuid.clone()),
         ("clientid", String::new()),
-        ("user_type", if p.token.is_empty() { "offline" } else { "msa" }.into()),
+        ("user_type", if p.token == "offline" { "legacy" } else { "msa" }.into()),
         ("user_properties", "{}".into()),
         ("version_name", id.to_string()),
         (

@@ -1175,6 +1175,17 @@ pub fn build_dir() -> PathBuf {
     real
 }
 
+/// [`build_dir`] for write destinations: fails closed if `<root>/build` escapes the portable
+/// root, instead of falling back to the root itself. Writers should use this so an unsafe
+/// junction at `<root>/build` aborts the write rather than redirecting it to the portable root.
+pub fn build_dir_validated() -> Result<PathBuf, String> {
+    if is_portable() {
+        portable_child_dir(&data_dir(), "build")
+    } else {
+        Ok(data_dir().join("build"))
+    }
+}
+
 /// [`build_dir`] when `real` isn't [`tool_safe`]: [`ascii_build_dir`], a real folder of
 /// ProgramData's. Only when it can't be created, the data folder's short (8.3) name.
 ///
@@ -1244,6 +1255,29 @@ pub fn version_dir(tag: &str) -> PathBuf {
         return versions_dir();
     }
     dir
+}
+
+/// [`versions_dir`] for write destinations: fails closed if `<root>/versions` escapes the
+/// portable root.
+pub fn versions_dir_validated() -> Result<PathBuf, String> {
+    if is_portable() {
+        portable_child_dir(&data_dir(), "versions")
+    } else {
+        Ok(data_dir().join("versions"))
+    }
+}
+
+/// [`version_dir`] for write destinations: fails closed if `<root>/versions/<tag>` escapes
+/// the portable root.
+pub fn version_dir_validated(tag: &str) -> Result<PathBuf, String> {
+    let dir = versions_dir_validated()?.join(tag);
+    if is_portable() && !path_inside_portable_root(&dir) {
+        return Err(format!(
+            "Portable launcher refuses to write outside its directory: {} would escape",
+            dir.display()
+        ));
+    }
+    Ok(dir)
 }
 
 pub(crate) const COMPLETE: &str = ".installed";
@@ -2996,6 +3030,28 @@ pub fn game_home() -> PathBuf {
         .join("horizon")
 }
 
+/// [`game_home`] for write destinations: fails closed if `<root>/horizon` escapes the portable
+/// root, instead of falling back to the root itself. Writers should use this so an unsafe
+/// junction at `<root>/horizon` aborts the write rather than redirecting it to the portable root.
+pub fn game_home_validated() -> Result<PathBuf, String> {
+    // Portable: keep the game's home inside the extracted directory, next to the launcher.
+    if is_portable() {
+        return portable_child_dir(&data_dir(), "horizon");
+    }
+    if let Some(home) = std::env::var_os("HORIZON_HOME").filter(|h| !h.is_empty()) {
+        return Ok(PathBuf::from(home));
+    }
+    if cfg!(test) {
+        return Ok(crate::data_location::test_home().join("game"));
+    }
+    if let Ok(Some(roots)) = crate::data_location::configured_roots() {
+        return Ok(roots.game);
+    }
+    Ok(dirs::data_dir()
+        .unwrap_or_else(std::env::temp_dir)
+        .join("horizon"))
+}
+
 /// Whether No AI is on: every AI feature hidden and off (`horizon_platform::no_ai`, kept in the
 /// game's `horizon-extras.txt` so the game reads the same switch).
 pub fn no_ai() -> bool {
@@ -4334,6 +4390,16 @@ pub fn update_work_dir() -> PathBuf {
         portable_child_dir(&data_dir(), ".launcher-update").unwrap_or_else(|_| data_dir())
     } else {
         dir
+    }
+}
+
+/// [`update_work_dir`] for write destinations: fails closed if `<root>/.launcher-update`
+/// escapes the portable root, instead of falling back to the root itself.
+pub fn update_work_dir_validated() -> Result<PathBuf, String> {
+    if is_portable() {
+        portable_child_dir(&data_dir(), ".launcher-update")
+    } else {
+        Ok(data_dir().join(".launcher-update"))
     }
 }
 
@@ -9279,11 +9345,15 @@ pub fn {f}("
         let _ = std::fs::remove_dir_all(&build_path);
     }
 
-    /// In portable mode, nested child directories that are external junctions are rejected:
-    /// the path functions fall back inside the portable root (or return an error) instead of
-    /// resolving through the junction to the external target. Covers `versions/<tag>`,
+    /// In portable mode, nested child directories that are real NTFS directory junctions are
+    /// rejected: the path functions fall back inside the portable root (or return an error)
+    /// instead of resolving through the junction to the external target. Covers `versions/<tag>`,
     /// `build/native`, `build/rust`, `build/cargo`, `build/tmp`, `horizon/logs`,
     /// `horizon/crash-reports` and `.launcher-update`.
+    ///
+    /// Junctions are created with `cmd.exe /c mklink /J`, not directory symlinks, because a
+    /// junction is a real NTFS mount point that `resolve_path_ancestors` must detect via
+    /// `symlink_metadata().is_symlink()`.
     #[cfg(windows)]
     #[test]
     fn portable_nested_junctions_stay_inside_portable_root() {
@@ -9292,7 +9362,9 @@ pub fn {f}("
             let home = tempfile::tempdir().unwrap();
             let marker = home.path().join(PORTABLE_MARKER);
             fs::write(&marker, "").unwrap();
-            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            // Keep the external target alive for the whole test: do not drop the TempDir.
+            let external = tempfile::tempdir().expect("temp dir");
+            let external_path = external.path().to_path_buf();
             let exe = std::env::current_exe().unwrap();
             let child = home.path().join("portable-nested-junction-test.exe");
             fs::copy(&exe, &child).unwrap();
@@ -9302,11 +9374,14 @@ pub fn {f}("
                     "--exact",
                     "backend::tests::portable_nested_junctions_stay_inside_portable_root",
                 ])
-                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external_path)
                 .env(ACTOR, "1")
                 .status()
                 .unwrap()
                 .success());
+            // `external` is intentionally kept in scope until here so the target exists
+            // while the child process runs.
+            drop(external);
             return;
         }
         let exe = std::env::current_exe().unwrap();
@@ -9319,20 +9394,44 @@ pub fn {f}("
         for d in ["versions", "build", "horizon", "minecraft"] {
             let _ = fs::create_dir_all(parent.join(d));
         }
-        let make_junction = |link: &Path| {
+
+        // Create real NTFS directory junctions with `mklink /J`, not directory symlinks.
+        let make_junction = |link: &Path, target: &Path| {
             let _ = fs::remove_dir_all(link);
-            std::os::windows::fs::symlink_dir(&target, link).expect("create junction")
+            let status = Command::new("cmd.exe")
+                .args(["/c", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status();
+            let _ = status.expect("mklink /J failed").success();
         };
-        make_junction(&parent.join("versions").join("26.3"));
-        make_junction(&parent.join("build").join("native"));
-        make_junction(&parent.join("build").join("rust"));
-        make_junction(&parent.join("build").join("cargo"));
-        make_junction(&parent.join("build").join("tmp"));
-        make_junction(&parent.join("horizon").join("logs"));
-        make_junction(&parent.join("horizon").join("crash-reports"));
-        make_junction(&parent.join(".launcher-update"));
-        make_junction(&parent.join("server-jars"));
-        make_junction(&parent.join("minecraft").join("runtime"));
+        let links = [
+            parent.join("versions").join("26.3"),
+            parent.join("build").join("native"),
+            parent.join("build").join("rust"),
+            parent.join("build").join("cargo"),
+            parent.join("build").join("tmp"),
+            parent.join("horizon").join("logs"),
+            parent.join("horizon").join("crash-reports"),
+            parent.join(".launcher-update"),
+            parent.join("server-jars"),
+            parent.join("minecraft").join("runtime"),
+        ];
+        for link in &links {
+            make_junction(link, &target);
+        }
+
+        // Verify each junction really resolves outside the portable root before testing rejection.
+        for link in &links {
+            let meta = fs::symlink_metadata(link).expect("junction metadata");
+            assert!(meta.is_symlink(), "{} is not a symlink/junction", link.display());
+            let resolved = link.canonicalize().expect("junction resolves");
+            assert!(
+                !path_inside_portable_root(&resolved),
+                "junction target {} resolves inside portable root",
+                link.display()
+            );
+        }
 
         // `versions/<tag>` falls back to `versions_dir()`, never through the junction.
         assert_eq!(version_dir("26.3"), versions_dir());

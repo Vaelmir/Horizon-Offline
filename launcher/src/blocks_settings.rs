@@ -218,26 +218,62 @@ impl Launcher {
                             .flex()
                             .gap(px(8.))
                             .child(
-                                input("offline-account-name", "", &t)
-                                    .placeholder("Offline player name")
-                                    .on_input(cx.listener(move |this, ev, _, cx| {
-                                        this.offline_account_input = ev.value();
-                                    }))
-                                    .on_submit(cx.listener(move |this, ev, _, cx| {
-                                        let value = ev.value();
-                                        if !value.trim().is_empty() {
-                                            this.add_offline_account(cx, value);
-                                        }
-                                        cx.notify();
-                                    }))
-                                    .into_any_element(),
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h(px(44.))
+                                    .px(px(12.))
+                                    .bg(t.well)
+                                    .border_2()
+                                    .border_color(t.outline)
+                                    .rounded(px(8.))
+                                    .child(
+                                        line_edit::content(
+                                            &self.offline_input,
+                                            &t,
+                                            self.offline_focused,
+                                            false,
+                                            false,
+                                            tr("Offline player name"),
+                                        ),
+                                    )
+                                    .on_key_down(
+                                        cx.listener(
+                                            move |this, ev: &KeyDownEvent, _, cx| {
+                                                match line_edit::handle(
+                                                    &mut this.offline_input,
+                                                    ev,
+                                                    cx,
+                                                ) {
+                                                    line_edit::Key::Enter => {
+                                                        let value =
+                                                            this.offline_input.text().trim().to_owned();
+                                                        if !value.is_empty() {
+                                                            this.add_offline_account(cx, value);
+                                                            this.offline_input =
+                                                                line_edit::LineEdit::new(
+                                                                    String::new(),
+                                                                    16,
+                                                                    44,
+                                                                );
+                                                        }
+                                                        cx.notify();
+                                                    }
+                                                    _ => {}
+                                                }
+                                            },
+                                        ),
+                                    ),
                             )
                             .child(
                                 button("add-offline-account", "Add offline", Kind::Secondary, &t)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let value = this.offline_account_input.trim().to_owned();
+                                        let value = this.offline_input.text().trim().to_owned();
                                         if !value.is_empty() {
                                             this.add_offline_account(cx, value);
+                                            this.offline_input =
+                                                line_edit::LineEdit::new(String::new(), 16, 44);
                                         }
                                         cx.notify();
                                     }))
@@ -663,10 +699,11 @@ impl Launcher {
                     ),
                 );
             }
+            let remove_name = name.clone();
             let remove = button(format!("remove-offline-{i}"), "Remove", Kind::Ghost, &t).on_click(
                 cx.listener(move |this, _: &ClickEvent, _, cx| {
                     let mut accounts = Accounts::load();
-                    accounts.remove_offline(&name);
+                    accounts.remove_offline(&remove_name);
                     accounts.save().ok();
                     this.accounts = accounts;
                     cx.notify();
@@ -678,14 +715,14 @@ impl Launcher {
                 tr("Offline account"),
                 Some(
                     div()
-                        .child(tr(if plays {
+                        .child(if plays {
                             format!("Playing offline as {name}.")
                         } else {
-                            name.clone()
-                        }))
+                            name
+                        })
                         .into_any_element(),
                 ),
-                Some(actions),
+                Some(actions.into_any_element()),
                 &t,
             ));
             n += 1;
@@ -704,7 +741,6 @@ impl Launcher {
 
     /// Add an offline account: the player types a local name, and it is saved for offline play.
     fn add_offline_account(&mut self, cx: &mut Context<Self>, name: String) {
-        let t = self.theme;
         let name = name.trim().to_owned();
         if !account::Accounts::valid_offline_name(&name) {
             // TODO: show error inline
@@ -715,14 +751,14 @@ impl Launcher {
             // Already exists: just select it.
             accounts.offline_selected = Some(name);
             accounts.save().ok();
-            this.accounts = accounts;
+            self.accounts = accounts;
             cx.notify();
             return;
         }
         accounts.offline.push(name.clone());
         accounts.offline_selected = Some(name);
         accounts.save().ok();
-        this.accounts = accounts;
+        self.accounts = accounts;
         cx.notify();
     }
 

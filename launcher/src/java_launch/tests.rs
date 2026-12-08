@@ -133,7 +133,7 @@ fn a_modern_version_gets_its_rules_placeholders_and_classpath() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// An offline player gets `--userType offline` and an empty token/xuid instead of `msa`.
+/// An offline player gets `--userType legacy` and `--accessToken offline` instead of `msa`.
 #[test]
 fn an_offline_player_gets_offline_user_type() {
     let dir = scratch("offline-user-type");
@@ -159,8 +159,8 @@ fn an_offline_player_gets_offline_user_type() {
             .position(|x| x == s)
             .unwrap_or_else(|| panic!("no {s} in {a:?}"))
     };
-    assert_eq!(a[at("--userType") + 1], "offline");
-    assert_eq!(a[at("--accessToken") + 1], "");
+    assert_eq!(a[at("--userType") + 1], "legacy");
+    assert_eq!(a[at("--accessToken") + 1], "offline");
     assert_eq!(a[at("--xuid") + 1], "");
     let _ = fs::remove_dir_all(&dir);
 }

@@ -2204,7 +2204,7 @@ pub fn write_session_file(
         "name": account.name,
         "uuid": account.uuid,
         "access_token": secrets.minecraft_token,
-        "user_type": if secrets.minecraft_token.is_empty() { "offline" } else { "msa" },
+        "user_type": if secrets.minecraft_token == "offline" { "legacy" } else { "msa" },
         "xuid": secrets.xuid,
     });
     std::io::Write::write_all(&mut file, body.to_string().as_bytes()).map_err(|e| e.to_string())?;
@@ -2393,6 +2393,9 @@ pub struct GameSession {
     pub offline: Option<String>,
     /// The other accounts' sessions, for splitscreen players (`account_sessions`).
     pub env: Vec<(&'static str, String)>,
+    /// The offline player identity (name, deterministic offline UUID, no token/xuid) when
+    /// playing without a Microsoft account. None when an online session file is used instead.
+    pub offline_player: Option<crate::java_launch::Player>,
 }
 
 /// The owner gate for the game about to start, then the selected account's session in a file
@@ -2413,7 +2416,7 @@ pub fn session_for_game(game_home: &Path) -> Result<GameSession, NoOwner> {
     if let Err(e) = accounts.save_renewed() {
         eprintln!("Horizon: the accounts are not saved: {e}");
     }
-    Ok(session_file(game_home, pass, env))
+    Ok(session_file(game_home, pass, env, accounts.offline_selected.as_deref()))
 }
 
 /// [`session_for_game`] for one launch as `who` (`play --account`, a signed-in account): who
@@ -2441,7 +2444,7 @@ pub fn session_for_game_as(game_home: &Path, who: &str) -> Result<GameSession, S
     if let Err(e) = accounts.save_renewed() {
         eprintln!("Horizon: the accounts are not saved: {e}");
     }
-    Ok(session_file(game_home, pass, env))
+    Ok(session_file(game_home, pass, env, accounts.offline_selected.as_deref()))
 }
 
 /// The owner gate as `who`, on `accounts`, which keeps its choice of player.
@@ -2461,10 +2464,15 @@ fn launch_as(
 }
 
 /// The game's session files for a launch that passed the gate.
-fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>) -> GameSession {
+fn session_file(
+    game_home: &Path,
+    pass: Launch,
+    env: Vec<(&'static str, String)>,
+    offline_selected: Option<&str>,
+) -> GameSession {
     let mut out = GameSession {
         env,
-        offline: pass.offline,
+        offline: pass.offline.clone(),
         ..GameSession::default()
     };
     if let Some((account, secrets)) = pass.session {
@@ -2472,6 +2480,11 @@ fn session_file(game_home: &Path, pass: Launch, env: Vec<(&'static str, String)>
             Ok(file) => out.file = Some(file),
             Err(e) => out.offline = Some(e),
         }
+    } else if let Some(name) = offline_selected {
+        // Offline play: carry the offline player identity (name + deterministic UUID,
+        // no token/xuid) so the game launch consumer can use it directly instead of
+        // re-deriving it from `java_player()`.
+        out.offline_player = Some(crate::java_launch::Player::offline(name));
     }
     out
 }
