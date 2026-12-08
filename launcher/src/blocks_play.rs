@@ -679,9 +679,10 @@ impl Launcher {
             button("crash-logs", "Open logs folder", Kind::Secondary, &t)
                 .bg(t.plate)
                 .on_click(|_, _, cx| {
-                    let dir = backend::logs_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    crate::glass_toast::open(cx, &dir);
+                    if let Ok(dir) = backend::logs_dir() {
+                        let _ = std::fs::create_dir_all(&dir);
+                        crate::glass_toast::open(cx, &dir);
+                    }
                 }),
         );
         let discord = self.links.discord.clone();

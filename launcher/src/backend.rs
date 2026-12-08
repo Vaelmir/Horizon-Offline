@@ -1144,7 +1144,7 @@ fn tool_safe(path: &Path) -> bool {
 /// link (horizon-mixins refuses one, and macOS's /tmp is one). On Windows, when the resolved
 /// path isn't [`tool_safe`], [`windows_build_dir`] names the same folder a way MinGW-w64 can open.
 /// In portable mode it is `<portable-root>/build`. If `<root>/build` is an unsafe junction,
-/// fails closed with an error instead of falling through to installed-mode paths.
+/// falls back to `<root>` itself (always inside the portable root).
 pub fn build_dir() -> PathBuf {
     // Portable: keep the build inside the extracted directory. An unsafe junction at
     // <root>/build falls back to <root> itself — never to HORIZON_LAUNCHER_HOME, configured
@@ -9278,7 +9278,86 @@ pub fn {f}("
         );
         let _ = std::fs::remove_dir_all(&build_path);
     }
+
+    /// In portable mode, nested child directories that are external junctions are rejected:
+    /// the path functions fall back inside the portable root (or return an error) instead of
+    /// resolving through the junction to the external target. Covers `versions/<tag>`,
+    /// `build/native`, `build/rust`, `build/cargo`, `build/tmp`, `horizon/logs`,
+    /// `horizon/crash-reports` and `.launcher-update`.
+    #[cfg(windows)]
+    #[test]
+    fn portable_nested_junctions_stay_inside_portable_root() {
+        const ACTOR: &str = "HORIZON_PORTABLE_NESTED_JUNCTION_TEST_ACTOR";
+        if std::env::var_os(ACTOR).is_none() {
+            let home = tempfile::tempdir().unwrap();
+            let marker = home.path().join(PORTABLE_MARKER);
+            fs::write(&marker, "").unwrap();
+            let external = tempfile::tempdir().expect("temp dir").path().to_path_buf();
+            let exe = std::env::current_exe().unwrap();
+            let child = home.path().join("portable-nested-junction-test.exe");
+            fs::copy(&exe, &child).unwrap();
+            assert!(Command::new(&child)
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    "backend::tests::portable_nested_junctions_stay_inside_portable_root",
+                ])
+                .env("HORIZON_PORTABLE_JUNCTION_TARGET", &external)
+                .env(ACTOR, "1")
+                .status()
+                .unwrap()
+                .success());
+            return;
+        }
+        let exe = std::env::current_exe().unwrap();
+        let parent = exe.parent().unwrap();
+        let target = std::env::var_os("HORIZON_PORTABLE_JUNCTION_TARGET")
+            .map(PathBuf::from)
+            .expect("junction target env var");
+
+        // Intermediate real directories so nested junctions have an existing parent.
+        for d in ["versions", "build", "horizon", "minecraft"] {
+            let _ = fs::create_dir_all(parent.join(d));
+        }
+        let make_junction = |link: &Path| {
+            let _ = fs::remove_dir_all(link);
+            std::os::windows::fs::symlink_dir(&target, link).expect("create junction")
+        };
+        make_junction(&parent.join("versions").join("26.3"));
+        make_junction(&parent.join("build").join("native"));
+        make_junction(&parent.join("build").join("rust"));
+        make_junction(&parent.join("build").join("cargo"));
+        make_junction(&parent.join("build").join("tmp"));
+        make_junction(&parent.join("horizon").join("logs"));
+        make_junction(&parent.join("horizon").join("crash-reports"));
+        make_junction(&parent.join(".launcher-update"));
+        make_junction(&parent.join("server-jars"));
+        make_junction(&parent.join("minecraft").join("runtime"));
+
+        // `versions/<tag>` falls back to `versions_dir()`, never through the junction.
+        assert_eq!(version_dir("26.3"), versions_dir());
+        assert!(path_inside_portable_root(&version_dir("26.3")));
+
+        // Nested `build/*` junctions resolve outside: `portable_child_dir` rejects them.
+        assert!(portable_child_dir(&build_dir(), "native").is_err());
+        assert!(portable_child_dir(&build_dir(), "rust").is_err());
+        assert!(portable_child_dir(&build_dir(), "cargo").is_err());
+        assert!(portable_child_dir(&build_dir(), "tmp").is_err());
+
+        // `horizon/logs` and `horizon/crash-reports` junctions resolve outside.
+        assert!(logs_dir().is_err());
+        assert!(crash_reports_dir().is_err());
+
+        // `.launcher-update` falls back to the portable root.
+        assert_eq!(update_work_dir(), data_dir());
+        assert!(path_inside_portable_root(&update_work_dir()));
+
+        // Junctions at `server-jars` and `minecraft/runtime` resolve outside the root.
+        assert!(!path_inside_portable_root(&parent.join("server-jars")));
+        assert!(!path_inside_portable_root(&parent.join("minecraft").join("runtime")));
+    }
 }
 
 mod messages;
 pub use messages::Msg;
+

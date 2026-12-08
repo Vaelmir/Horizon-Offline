@@ -529,6 +529,8 @@ struct Launcher {
     offline_input: line_edit::LineEdit,
     offline_focused: bool,
     offline_focus: FocusHandle,
+    /// Current text of the offline account name input field.
+    offline_account_input: String,
     /// The window's width at the last frame: Home's head lays out by it, as the mockup's `xl`.
     window_width: f32,
     /// The window's longer side in points, and the screen's pixels per point: the size pictures

@@ -687,15 +687,16 @@ impl Launcher {
                 tr("Logs"),
                 Some(mono(format!(
                     "{}  ·  {}",
-                    short(&backend::logs_dir()),
+                    short(&backend::logs_dir().unwrap_or_default()),
                     tr("crash reports beside it")
                 ))),
                 Some(
                     button("open-logs", "Open", Kind::Secondary, &t)
                         .on_click(|_, _, cx| {
-                            let dir = backend::logs_dir();
-                            let _ = std::fs::create_dir_all(&dir);
-                            crate::glass_toast::open(cx, &dir);
+                            if let Ok(dir) = backend::logs_dir() {
+                                let _ = std::fs::create_dir_all(&dir);
+                                crate::glass_toast::open(cx, &dir);
+                            }
                         })
                         .into_any_element(),
                 ),

@@ -241,6 +241,7 @@ impl Launcher {
             scale_factor: 1.,
             friend_focus: cx.focus_handle(),
             offline_input: line_edit::LineEdit::new(String::new(), 16, 44),
+            offline_account_input: String::new(),
             offline_focused: false,
             offline_focus: cx.focus_handle(),
             joining: None,

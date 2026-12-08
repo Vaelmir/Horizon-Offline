@@ -220,6 +220,9 @@ impl Launcher {
                             .child(
                                 input("offline-account-name", "", &t)
                                     .placeholder("Offline player name")
+                                    .on_input(cx.listener(move |this, ev, _, cx| {
+                                        this.offline_account_input = ev.value();
+                                    }))
                                     .on_submit(cx.listener(move |this, ev, _, cx| {
                                         let value = ev.value();
                                         if !value.trim().is_empty() {
@@ -232,10 +235,10 @@ impl Launcher {
                             .child(
                                 button("add-offline-account", "Add offline", Kind::Secondary, &t)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        let input = cx.focused();
-                                        // Get the input value - for simplicity, read from state
-                                        // This is a simplified approach; in production you'd bind
-                                        // the input to state.
+                                        let value = this.offline_account_input.trim().to_owned();
+                                        if !value.is_empty() {
+                                            this.add_offline_account(cx, value);
+                                        }
                                         cx.notify();
                                     }))
                                     .into_any_element(),
@@ -300,15 +303,16 @@ impl Launcher {
                         tr("Logs"),
                         Some(mono(format!(
                             "{}  ·  {}",
-                            short(&backend::logs_dir()),
+                            short(&backend::logs_dir().unwrap_or_default()),
                             tr("crash reports beside it")
                         ))),
                         Some(
                             button("open-logs", "Open", Kind::Secondary, &t)
                                 .on_click(|_, _, cx| {
-                                    let dir = backend::logs_dir();
-                                    let _ = std::fs::create_dir_all(&dir);
-                                    crate::glass_toast::open(cx, &dir);
+                                    if let Ok(dir) = backend::logs_dir() {
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        crate::glass_toast::open(cx, &dir);
+                                    }
                                 })
                                 .into_any_element(),
                         ),
