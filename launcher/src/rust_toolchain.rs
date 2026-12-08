@@ -345,7 +345,7 @@ impl Toolchain {
     /// the player's rustup, compiler-wrapper or compiler-flag settings ([`scrubbed`]). On Windows it
     /// opens no console window: cargo is a console program, and the launcher has none to share, so
     /// each build showed an empty one for as long as it ran (#4770).
-    pub fn command(&self, program: &Path) -> Command {
+    pub fn command(&self, program: &Path) -> Result<Command, String> {
         self.command_through(program, crate::proxy::for_programs())
     }
 
@@ -353,7 +353,7 @@ impl Toolchain {
     /// fetches the crates and horizon-mixins itself and doesn't read the launcher's settings, so the
     /// Settings page's proxy is handed to it (#16718). Without one it reads `HTTPS_PROXY` from the
     /// environment, as the launcher does.
-    fn command_through(&self, program: &Path, proxy: Option<String>) -> Command {
+    fn command_through(&self, program: &Path, proxy: Option<String>) -> Result<Command, String> {
         let mut cmd = crate::process::command(program);
         let path = std::env::var_os("PATH").unwrap_or_default();
         let mingw = self.host.c_toolchain.map(|_| self.mingw_bin());
@@ -365,18 +365,12 @@ impl Toolchain {
         }
         cmd.env("PATH", std::env::join_paths(paths).unwrap_or(path))
             .env("RUSTC", self.rustc())
-            .env("CARGO_HOME", cargo_home());
+            .env("CARGO_HOME", cargo_home_validated()?);
         // gcc, as, ld — and `cargo install`'s build — put scratch files in the temp dir,
         // which has to be a path they can open too: the build's own, never the player's
         // (#5189: a Cyrillic user name makes the player's unreadable by MinGW-w64).
-        let build = match backend::build_dir_validated() {
-            Ok(dir) => dir,
-            Err(_) => backend::build_dir(),
-        };
-        let tmp = match backend::portable_child_dir(&build, "tmp") {
-            Ok(dir) => dir,
-            Err(_) => build.join("tmp"),
-        };
+        let build = backend::build_dir_validated()?;
+        let tmp = backend::portable_child_dir(&build, "tmp")?;
         if fs::create_dir_all(&tmp).is_ok() {
             cmd.env("TMPDIR", &tmp).env("TMP", &tmp).env("TEMP", &tmp);
         }
@@ -419,7 +413,7 @@ impl Toolchain {
                 .env("WINDRES", windres)
                 .env("CARGO_TARGET_AARCH64_PC_WINDOWS_GNULLVM_LINKER", cc);
         }
-        cmd
+        Ok(cmd)
     }
 
     /// Adds the ARM64-specific Rust flags Cargo needs for Windows imports and a self-contained
@@ -445,7 +439,7 @@ impl Toolchain {
     /// `rustc --version`, once the toolchain answers.
     pub fn version(&self) -> Result<String, String> {
         let out = self
-            .command(&self.rustc())
+            .command(&self.rustc())?
             .arg("--version")
             .output()
             .map_err(|e| format!("Rust {VERSION} doesn't start: {e}"))?;
@@ -1094,7 +1088,11 @@ fn linux_needs(ok: impl Fn(&str, &[&str]) -> bool, os: &str, full: bool) -> Resu
 /// Removes every toolchain, the native builds' Cargo home and their scratch folder.
 pub fn remove() -> Result<(), String> {
     let build = backend::build_dir();
-    for dir in [root(), cargo_home(), backend::portable_child_dir(&build, "tmp")?] {
+    for dir in [
+        root(),
+        cargo_home(),
+        backend::portable_child_dir(&build, "tmp")?,
+    ] {
         if dir.exists() {
             fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         }
@@ -1439,7 +1437,7 @@ mod tests {
     }
 
     fn the_command_uses_only(toolchain: &Toolchain) {
-        let cmd = toolchain.command(&toolchain.cargo());
+        let cmd = toolchain.command(&toolchain.cargo()).unwrap();
         let env: Vec<(String, Option<String>)> = cmd
             .get_envs()
             .map(|(k, v)| {
@@ -1472,7 +1470,9 @@ mod tests {
             host: &HOSTS[0],
         };
         let proxy = |setting: Option<&str>| {
-            let cmd = toolchain.command_through(&toolchain.cargo(), setting.map(String::from));
+            let cmd = toolchain
+                .command_through(&toolchain.cargo(), setting.map(String::from))
+                .unwrap();
             cmd.get_envs()
                 .find(|(name, _)| *name == "CARGO_HTTP_PROXY")
                 .map(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
@@ -1488,16 +1488,14 @@ mod tests {
     /// open a non-ASCII %TEMP%, like the one under a Cyrillic user name.
     #[test]
     fn the_command_uses_the_builds_own_temp_dir() {
-        let tmp = match backend::portable_child_dir(&backend::build_dir(), "tmp") {
-            Ok(dir) => dir,
-            Err(_) => backend::build_dir().join("tmp"),
-        };
+        let build = backend::build_dir_validated().unwrap();
+        let tmp = backend::portable_child_dir(&build, "tmp").unwrap();
         for host in HOSTS {
             let toolchain = Toolchain {
                 dir: PathBuf::from("/rust/1.99.1-x"),
                 host,
             };
-            let cmd = toolchain.command(&toolchain.cargo());
+            let cmd = toolchain.command(&toolchain.cargo()).unwrap();
             for name in ["TMPDIR", "TMP", "TEMP"] {
                 let value = cmd
                     .get_envs()
@@ -1692,7 +1690,7 @@ mod tests {
             host,
         };
         fs::create_dir_all(toolchain.mingw_bin()).unwrap();
-        let mut cmd = toolchain.command(&toolchain.cargo());
+        let mut cmd = toolchain.command(&toolchain.cargo()).unwrap();
         toolchain.configure_cargo(&mut cmd);
         let path = cmd
             .get_envs()
@@ -1722,7 +1720,7 @@ mod tests {
             .find(|h| h.target == WINDOWS_ARM64_TARGET)
             .unwrap();
         let toolchain = Toolchain { dir, host };
-        let cmd = toolchain.command(&toolchain.cargo());
+        let cmd = toolchain.command(&toolchain.cargo()).unwrap();
         let env: Vec<(String, Option<String>)> = cmd
             .get_envs()
             .map(|(k, v)| {
@@ -1746,7 +1744,7 @@ mod tests {
             value("AR_aarch64_pc_windows_gnullvm"),
             Some(toolchain.mingw_bin().join(exe("llvm-ar")).to_str().unwrap())
         );
-        let mut cargo = toolchain.command(&toolchain.cargo());
+        let mut cargo = toolchain.command(&toolchain.cargo()).unwrap();
         toolchain.configure_cargo(&mut cargo);
         let args: Vec<String> = cargo
             .get_args()
@@ -1882,7 +1880,7 @@ mod tests {
         assert!(rust.compiler_available(), "managed LLVM-MinGW is complete");
 
         let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let mut cargo = rust.command(&rust.cargo());
+        let mut cargo = rust.command(&rust.cargo()).unwrap();
         low_priority(&mut cargo);
         rust.configure_cargo(&mut cargo);
         cargo

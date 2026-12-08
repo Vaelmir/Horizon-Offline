@@ -137,7 +137,7 @@ fn build(rust: &Toolchain, dir: &Path) -> Result<(), String> {
     mixins_tool::apply(&top, PATCH).map_err(|why| {
         format!("E_MIXINS_PATCH: {PATCH_NAME} does not apply to horizon-mixins {MIXINS_REV}: {why}")
     })?;
-    let mut cmd = rust.command(&rust.cargo());
+    let mut cmd = rust.command(&rust.cargo()).unwrap();
     rust_toolchain::low_priority(&mut cmd);
     rust.configure_cargo(&mut cmd);
     cmd.args(["install", "--locked", "--path"])

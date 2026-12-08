@@ -340,14 +340,15 @@ pub fn log_path() -> PathBuf {
 pub fn clear_log() -> Result<(), String> {
     let dir = root_validated()?;
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    fs::write(dir.join("build.log"), "").map_err(|e| format!("{}: {e}", dir.join("build.log").display()))
+    fs::write(dir.join("build.log"), "")
+        .map_err(|e| format!("{}: {e}", dir.join("build.log").display()))
 }
 
 /// Starts a build attempt's log from the window: [`clear_log`] under the build lease, so a
 /// build or cleanup already holding it keeps its log, result included (#18469). `Ok(false)`
 /// when one does: the attempt waits for it and starts its log once it has the lease.
 pub fn begin_log() -> Result<bool, String> {
-        match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+    match crate::native_cache::Cache::acquire(&backend::build_dir_validated()?) {
         Err(crate::native_cache::Error::Busy) => Ok(false),
         // Any other failure is the build's to report; the log is still this attempt's.
         _lease => clear_log().map(|()| true),
@@ -357,12 +358,13 @@ pub fn begin_log() -> Result<bool, String> {
 /// Appends `message` (with a newline) to the build log, so a failure that happens before any
 /// command runs is still recorded.
 pub fn append_log(message: &str) -> Result<(), String> {
-    fs::create_dir_all(root()).map_err(|e| format!("{}: {e}", root().display()))?;
+    let dir = root_validated()?;
+    fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut log = fs::OpenOptions::new()
         .create(true)
         .append(true)
-        .open(log_path())
-        .map_err(|e| format!("{}: {e}", log_path().display()))?;
+        .open(dir.join("build.log"))
+        .map_err(|e| format!("{}: {e}", dir.join("build.log").display()))?;
     writeln!(log, "{message}").map_err(|e| e.to_string())
 }
 
@@ -387,7 +389,7 @@ fn logged<T, E: From<String>>(
 fn lease(progress: &dyn Fn(Step)) -> Result<Result<crate::native_cache::Cache, String>, String> {
     let mut waiting = false;
     loop {
-    match crate::native_cache::Cache::acquire(&backend::build_dir()) {
+        match crate::native_cache::Cache::acquire(&backend::build_dir()) {
             // Stop pressed as the holder let go still ends the build here, before anything.
             Ok(cache) => return check_cancelled().map(|()| Ok(cache)),
             Err(crate::native_cache::Error::Busy) => {}
@@ -1549,7 +1551,7 @@ fn tool(rust: &Toolchain, rev: &str, progress: &impl Fn(Step)) -> Result<PathBuf
         .join(format!("horizon-mixins{}", std::env::consts::EXE_SUFFIX));
     if !bin.is_file() {
         progress(Step::Tool);
-        let mut cmd = rust.command(&rust.cargo());
+        let mut cmd = rust.command(&rust.cargo()).unwrap();
         rust_toolchain::low_priority(&mut cmd);
         rust.configure_cargo(&mut cmd);
         cmd.args([
@@ -1583,7 +1585,7 @@ fn prepare_mixins_source(source: &Path, prepared: &Path) -> Result<(), String> {
 /// `cargo metadata`, so it gets the launcher's toolchain like a build does: on a computer with no
 /// Rust of its own, a plain command found no cargo (E_METADATA).
 fn apply(rust: &Toolchain, tool: &Path, source: &Path, mods: &Path, out: &Path) -> Command {
-    let mut cmd = rust.command(tool);
+    let mut cmd = rust.command(tool).unwrap();
     cmd.arg("apply").arg("--workspace").arg(source);
     cmd.arg("--mods").arg(mods).arg("--out").arg(out);
     cmd
@@ -1592,7 +1594,7 @@ fn apply(rust: &Toolchain, tool: &Path, source: &Path, mods: &Path, out: &Path) 
 /// The launcher's cargo running `subcommand` on the workspace `dir`, at low priority, with only
 /// the workspace's own Cargo configuration ([`compile`]).
 fn cargo(rust: &Toolchain, dir: &Path, subcommand: &str) -> Command {
-    let mut cmd = rust.command(&rust.cargo());
+    let mut cmd = rust.command(&rust.cargo()).unwrap();
     rust_toolchain::low_priority(&mut cmd);
     rust.configure_cargo(&mut cmd);
     cmd.arg(subcommand);
@@ -5285,7 +5287,7 @@ mod tests {
         let (waiting, waits) = std::sync::mpsc::channel::<()>();
         let (held, holding) = std::sync::mpsc::channel();
         let holder = std::thread::spawn(move || {
-        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
+            let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
             held.send(()).unwrap();
             if waits
                 .recv_timeout(std::time::Duration::from_secs(30))

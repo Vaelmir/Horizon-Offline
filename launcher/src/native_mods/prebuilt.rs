@@ -536,7 +536,7 @@ fn rustc(rust: &Toolchain, game: &Path, out: &Path, edition: &str) -> Command {
 
 /// rustc with the prebuilt game's settings and only `search` as dependency search paths.
 pub(super) fn rustc_with(rust: &Toolchain, search: &[&Path], edition: &str) -> Command {
-    let mut cmd = rust.command(&rust.rustc());
+    let mut cmd = rust.command(&rust.rustc()).unwrap();
     rust_toolchain::low_priority(&mut cmd);
     cmd.args([
         "--edition",

@@ -928,11 +928,10 @@ pub fn get_bytes_unlimited(url: &str) -> Result<Vec<u8>, String> {
                 let mut body = Vec::new();
                 match response.into_reader().read_to_end(&mut body) {
                     Ok(_) => {
-                        if let Some(metrics) = VISIBLE.lock().unwrap().as_ref().and_then(Weak::upgrade) {
-                            metrics
-                                .counters
-                                .bytes
-                                .fetch_add(body.len() as u64, Relaxed);
+                        if let Some(metrics) =
+                            VISIBLE.lock().unwrap().as_ref().and_then(Weak::upgrade)
+                        {
+                            metrics.counters.bytes.fetch_add(body.len() as u64, Relaxed);
                         }
                         return Ok(body);
                     }
@@ -949,9 +948,7 @@ pub fn get_bytes_unlimited(url: &str) -> Result<Vec<u8>, String> {
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(
-            100 * (attempt as u64 + 1),
-        ));
+        std::thread::sleep(std::time::Duration::from_millis(100 * (attempt as u64 + 1)));
     }
     Err("download failed".into())
 }

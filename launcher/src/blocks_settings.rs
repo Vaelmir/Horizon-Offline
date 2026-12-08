@@ -691,8 +691,14 @@ impl Launcher {
             } else {
                 let name = name.clone();
                 actions = actions.child(
-                    button(format!("select-offline-{i}"), "Play as", Kind::Secondary, &t).on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    button(
+                        format!("select-offline-{i}"),
+                        "Play as",
+                        Kind::Secondary,
+                        &t,
+                    )
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
                             let mut accounts = Accounts::load();
                             if accounts.play_as_offline(&name).is_ok() {
                                 match accounts.save() {
@@ -700,12 +706,14 @@ impl Launcher {
                                         this.accounts = accounts;
                                         this.client_error = None;
                                     }
-                                    Err(e) => this.client_error = Some(format!("Could not save: {e}")),
+                                    Err(e) => {
+                                        this.client_error = Some(format!("Could not save: {e}"))
+                                    }
                                 }
                             }
                             cx.notify();
-                        }),
-                    ),
+                        },
+                    )),
                 );
             }
             let remove_name = name.clone();
@@ -757,14 +765,16 @@ impl Launcher {
     fn add_offline_account(&mut self, cx: &mut Context<Self>, name: String) {
         let name = name.trim().to_owned();
         if !account::Accounts::valid_offline_name(&name) {
-            self.client_error = Some(
-                "Say an offline name of 1 to 16 letters, digits or _.".into(),
-            );
+            self.client_error = Some("Say an offline name of 1 to 16 letters, digits or _.".into());
             cx.notify();
             return;
         }
         let mut accounts = Accounts::load();
-        if accounts.offline.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+        if accounts
+            .offline
+            .iter()
+            .any(|n| n.eq_ignore_ascii_case(&name))
+        {
             // Already exists: just select it.
             accounts.offline_selected = Some(name);
             match accounts.save() {
@@ -806,8 +816,12 @@ impl Launcher {
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             let mut accounts = Accounts::load();
                             accounts.selected = None;
-                            if accounts.save().is_ok() {
-                                this.accounts = accounts;
+                            match accounts.save() {
+                                Ok(()) => {
+                                    this.accounts = accounts;
+                                    this.client_error = None;
+                                }
+                                Err(e) => this.client_error = Some(format!("Could not save: {e}")),
                             }
                             cx.notify();
                         }),

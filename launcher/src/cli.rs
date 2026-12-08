@@ -2130,35 +2130,33 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             accounts.save()?;
             println!("The game plays as {}.", a.name);
         }
-        AccountCmd::Offline { name } => {
-            match name {
-                Some(name) => {
-                    let name = name.trim().to_owned();
-                    if !account::Accounts::valid_offline_name(&name) {
-                        return Err(format!(
-                            "Offline name must be 1 to 16 letters, digits or underscore: {name}"
-                        ));
-                    }
-                    accounts.play_as_offline(&name)?;
-                    accounts.save()?;
-                    println!("Offline account {name} added/selected.");
+        AccountCmd::Offline { name } => match name {
+            Some(name) => {
+                let name = name.trim().to_owned();
+                if !account::Accounts::valid_offline_name(&name) {
+                    return Err(format!(
+                        "Offline name must be 1 to 16 letters, digits or underscore: {name}"
+                    ));
                 }
-                None => {
-                    if accounts.offline.is_empty() {
-                        println!("No offline accounts.");
-                    } else {
-                        for name in &accounts.offline {
-                            let mark = if accounts.offline_selected.as_deref() == Some(name) {
-                                "*"
-                            } else {
-                                " "
-                            };
-                            println!("{mark} {name}");
-                        }
+                accounts.play_as_offline(&name)?;
+                accounts.save()?;
+                println!("Offline account {name} added/selected.");
+            }
+            None => {
+                if accounts.offline.is_empty() {
+                    println!("No offline accounts.");
+                } else {
+                    for name in &accounts.offline {
+                        let mark = if accounts.offline_selected.as_deref() == Some(name) {
+                            "*"
+                        } else {
+                            " "
+                        };
+                        println!("{mark} {name}");
                     }
                 }
             }
-        }
+        },
     }
     Ok(())
 }

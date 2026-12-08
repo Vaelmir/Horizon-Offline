@@ -1177,6 +1177,13 @@ fn session_file_carries_offline_player_identity() {
     assert_eq!(v["uuid"], crate::account::Accounts::offline_uuid("Notch"));
     assert_eq!(v["token"], "offline");
     assert_eq!(v["xuid"], "");
+    // The client reads horizon-player.txt from player_dir() (the game's working dir).
+    // The launcher writes it so offline_name::load_or_create() finds the selected name
+    // instead of generating a random PlayerXXXXX one.
+    let player_file = dir.join("horizon-player.txt");
+    assert!(player_file.is_file());
+    let content = std::fs::read_to_string(&player_file).unwrap();
+    assert_eq!(content, "name:Notch\n");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -38,11 +38,11 @@ impl Launcher {
                     a.name.clone(),
                     (Tone::Live, tr("Microsoft account · online servers too")),
                 ),
-                    None => (
-                        None,
-                        self.accounts.offline_selected.clone().unwrap_or_default(),
-                        (Tone::Off, tr("Offline · single player and LAN worlds")),
-                    ),
+                None => (
+                    None,
+                    self.accounts.offline_selected.clone().unwrap_or_default(),
+                    (Tone::Off, tr("Offline · single player and LAN worlds")),
+                ),
             }
         };
         let head = div()
